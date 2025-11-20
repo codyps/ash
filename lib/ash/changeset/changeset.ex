@@ -4805,7 +4805,11 @@ defmodule Ash.Changeset do
   end
 
   defp data_layer_can_do_atomic_for_changest?(changeset) do
-    ability = if changeset.action_type == :update, do: :update, else: :upsert
+    ability = case changeset.action_type do
+      :update -> :update
+      :destroy -> :update
+      _ -> :upsert
+    end
     Ash.DataLayer.data_layer_can?(changeset.resource, {:atomic, ability})
   end
 
