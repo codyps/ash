@@ -22,6 +22,7 @@ defmodule Ash.Actions.Update.Bulk do
       opts
       |> Ash.Actions.Helpers.apply_scope_to_opts()
       |> Ash.Actions.Helpers.put_return_previous_context()
+      |> Ash.Actions.Helpers.ensure_returning_selected(query.resource)
 
     Ash.Actions.Helpers.check_return_previous_support!(query.resource, opts)
     action_name = if is_atom(action), do: action, else: action.name
@@ -512,9 +513,13 @@ defmodule Ash.Actions.Update.Bulk do
 
     resource = opts[:resource]
 
-    if resource do
-      Ash.Actions.Helpers.check_return_previous_support!(resource, opts)
-    end
+    opts =
+      if resource do
+        Ash.Actions.Helpers.check_return_previous_support!(resource, opts)
+        Ash.Actions.Helpers.ensure_returning_selected(opts, resource)
+      else
+        opts
+      end
 
     opts =
       opts

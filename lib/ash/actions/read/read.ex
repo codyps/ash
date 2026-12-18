@@ -3569,7 +3569,13 @@ defmodule Ash.Actions.Read do
   # A load copies fields onto the records it was given, already hidden by field policies. Those
   # records can carry a write's previous values, which have to hide the same fields.
   defp restrict_previous_values(records) when is_list(records),
-    do: Enum.map(records, &Ash.DataLayer.PreviousValues.restrict_to_visible/1)
+    do:
+      Enum.map(
+        records,
+        &(&1
+          |> Ash.DataLayer.PreviousValues.restrict_to_visible()
+          |> Ash.DataLayer.Returning.restrict_to_visible())
+      )
 
   defp restrict_previous_values(other), do: other
 

@@ -91,6 +91,7 @@ defmodule Ash.DataLayer.Mnesia do
   def can?(_, :composite_primary_key), do: true
   def can?(_, :upsert), do: true
   def can?(_, :return_previous), do: true
+  def can?(_, :returning), do: true
   def can?(_, :changeset_filter), do: true
   def can?(_, :create), do: true
   def can?(_, :read), do: true
@@ -673,7 +674,9 @@ defmodule Ash.DataLayer.Mnesia do
         {:error, error}
 
       {:atomic, {:ok, result, previous}} ->
-        Ash.DataLayer.PreviousValues.maybe_put({:ok, result}, changeset, {:previous, previous})
+        {:ok, result}
+        |> Ash.DataLayer.PreviousValues.maybe_put(changeset, {:previous, previous})
+        |> Ash.DataLayer.Returning.maybe_put(changeset, {:previous, previous})
 
       {:aborted, {reason, stacktrace}} when is_exception(reason) ->
         {:error, Ash.Error.to_ash_error(reason, stacktrace)}
@@ -728,7 +731,8 @@ defmodule Ash.DataLayer.Mnesia do
   # The stored record an update replaced, read in the same transaction, when its previous values
   # were asked for (see `Ash.DataLayer.PreviousValues`).
   defp cast_previous(previous, resource, changeset) do
-    if Ash.DataLayer.PreviousValues.requested?(changeset) do
+    if Ash.DataLayer.PreviousValues.requested?(changeset) or
+         Ash.DataLayer.Returning.requested?(changeset) do
       Ash.DataLayer.Ets.cast_record(previous, resource)
     else
       {:ok, nil}
@@ -784,6 +788,7 @@ defmodule Ash.DataLayer.Mnesia do
           |> create(changeset, from_bulk_create?: from_bulk_create?)
           |> set_upsert_action(:create)
           |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :inserted)
+          |> Ash.DataLayer.Returning.maybe_put(changeset, :inserted)
 
         {:ok, [result]} ->
           with {:ok, conflicting_upsert_values} <- Ash.Changeset.apply_attributes(changeset),
@@ -812,6 +817,7 @@ defmodule Ash.DataLayer.Mnesia do
               resource
               |> Ash.DataLayer.Ets.skipped_upsert(changeset, result)
               |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :unchanged)
+              |> Ash.DataLayer.Returning.maybe_put(changeset, :unchanged)
 
             {:error, reason} ->
               {:error, reason}

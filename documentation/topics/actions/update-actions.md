@@ -215,6 +215,27 @@ Field policies apply to the previous record as they do to the returned one: an a
 
 An update only applies update defaults such as `updated_at` when one of the values it writes differs from the stored one, so an update that writes the same values leaves `updated_at` alone, and reports `changed?: false`.
 
+### Computing with previous values in the write
+
+To compute something from the old and new values without loading the whole previous record, pass `returning`: named expressions that the write evaluates on each record it returns. In them, a field is its value after the write, and `previous(field)` is its value before it (`nil` for a record an upsert inserted).
+
+```elixir
+post =
+  post
+  |> Ash.Changeset.for_update(:update, %{score: 9})
+  |> Ash.update!(
+    returning: [
+      jump: calc(score - previous(score), type: :integer),
+      title_changed?: expr(title != previous(title))
+    ]
+  )
+
+Ash.Resource.get_metadata(post, :returning)
+# => %{jump: 8, title_changed?: false}
+```
+
+It works with updates, upserts, their bulk forms and `Ash.update_many/4`, and does not need `return_previous?`. With AshPostgres, the expressions are computed in the statement's `RETURNING` clause, so only their results come back. Expressions can only reference the resource's own attributes. A result that reads an attribute hidden by field policies is an `%Ash.ForbiddenField{}`. `previous/1` can't be used anywhere else. See `Ash.DataLayer.Returning`.
+
 ## Bulk updates
 
 There are three strategies for bulk updating data. They are, in order of preference: `:atomic`, `:atomic_batches`, and `:stream`. When calling `Ash.bulk_update/4`, you can provide a strategy or strategies that can be used, and Ash will choose the best one available. The implementation of the update action and the capabilities of the data layer determine what strategies can be used.

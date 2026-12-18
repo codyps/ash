@@ -320,6 +320,8 @@ Every attribute is compared, including update defaults: an upsert that rewrites 
 
 To return only some previous values, pass `previous_fields`, as for updates (see the update actions guide). The data layer must support it: `Ash.DataLayer.data_layer_can?(resource, :return_previous)`. The ETS and Mnesia data layers do (except for temporal resources), and AshPostgres does on PostgreSQL 18+. Otherwise, the action fails with `Ash.Error.Invalid.ReturnPreviousNotSupported` before anything is written.
 
+To compute something from the old and new values in the write itself, pass `returning` with expressions that use `previous(field)`, for example `returning: [inserted?: expr(is_nil(previous(id)))]`. Their results are in the record's `:returning` metadata. See the update actions guide and `Ash.DataLayer.Returning`.
+
 ### Atomic Updates and Atomic Sets
 
 Upserts support both `atomic_update/3` and `atomic_set/3`. The key difference is when each applies:

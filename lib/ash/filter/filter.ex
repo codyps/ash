@@ -552,10 +552,10 @@ defmodule Ash.Filter do
     do: {:skip, reduce(expr, acc, &unstable_storage_step/2)}
 
   defp unstable_storage_step(
-         %Ash.Query.UpsertConflict{attribute: name, resource: resource},
+         %struct{attribute: name, resource: resource},
          {refs, cache} = acc
        )
-       when not is_nil(resource) do
+       when struct in [Ash.Query.UpsertConflict, Ash.Query.Previous] and not is_nil(resource) do
     case Ash.Resource.Info.attribute(resource, name) do
       %Ash.Resource.Attribute{type: type, constraints: constraints} = attribute ->
         if Ash.Type.storage_stability(type, constraints) == :stable,
@@ -4635,6 +4635,13 @@ defmodule Ash.Filter do
     do_hydrate_refs(Ash.Query.UpsertConflict.new(arg), context)
   end
 
+  defp resolve_call(
+         %Call{name: :previous, args: [arg], relationship_path: []},
+         context
+       ) do
+    do_hydrate_refs(Ash.Query.Previous.new(arg), context)
+  end
+
   defp resolve_call(%Call{name: name, args: args} = call, context)
        when name in @inline_aggregates do
     resource = Ash.Resource.Info.related(context.resource, call.relationship_path)
@@ -5526,6 +5533,24 @@ defmodule Ash.Filter do
 
   def do_hydrate_refs(%Ash.Query.UpsertConflict{} = this, context),
     do: {:ok, %{this | resource: this.resource || context[:resource]}}
+
+  # `previous/1` is only valid in a write's `returning` expressions (see
+  # `Ash.DataLayer.Returning`), which hydrate with `previous?: true`.
+  def do_hydrate_refs(%Ash.Query.Previous{attribute: attribute} = this, context) do
+    resource = this.resource || context[:resource]
+
+    cond do
+      !context[:previous?] ->
+        {:error,
+         "#{inspect(this)} can only be used in the `returning` expressions of a write, where it refers to the value before the write"}
+
+      is_nil(resource) || is_nil(Ash.Resource.Info.attribute(resource, attribute)) ->
+        {:error, "Invalid reference #{inspect(this)}: no such attribute"}
+
+      true ->
+        {:ok, %{this | resource: resource}}
+    end
+  end
 
   def do_hydrate_refs(
         %Ash.Query.Exists{related?: false, resource: nil} = exists,

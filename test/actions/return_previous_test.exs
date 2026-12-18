@@ -275,6 +275,136 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
     assert Ash.get!(resource, post.id).score == 2
   end
 
+  # `returning` evaluates expressions over the written record, with `previous(field)` the value
+  # before the write.
+  def returning_exprs do
+    [
+      jump: Ash.Expr.calc(score - previous(score), type: :integer),
+      title_changed?: Ash.Expr.expr(title != previous(title)),
+      inserted?: Ash.Expr.expr(is_nil(previous(id)))
+    ]
+  end
+
+  def returned(record), do: Ash.Resource.get_metadata(record, :returning)
+
+  def returning_update(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    updated =
+      post
+      |> Ash.Changeset.for_update(:update, %{score: 9})
+      |> Ash.update!(returning: returning_exprs())
+
+    assert returned(updated) == %{jump: 8, title_changed?: false, inserted?: false}
+    # Independent of `return_previous?`.
+    assert Ash.Resource.get_metadata(updated, :previous_record) == nil
+  end
+
+  def returning_upsert(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    updated =
+      upsert!(resource, %{id: post.id, title: "b", score: 4}, returning: returning_exprs())
+
+    assert returned(updated) == %{jump: 3, title_changed?: true, inserted?: false}
+
+    inserted =
+      upsert!(resource, %{id: Ash.UUID.generate(), title: "n", score: 2},
+        returning: returning_exprs()
+      )
+
+    assert %{jump: nil, inserted?: true} = returned(inserted)
+  end
+
+  def returning_unchanged(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    updated =
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "a"})
+      |> Ash.update!(returning: returning_exprs())
+
+    assert returned(updated) == %{jump: 0, title_changed?: false, inserted?: false}
+
+    skipped =
+      upsert!(resource, %{id: post.id, title: "a", score: 5},
+        upsert_condition: Ash.Expr.expr(false),
+        return_skipped_upsert?: true,
+        returning: returning_exprs()
+      )
+
+    assert Ash.Resource.get_metadata(skipped, :upsert_skipped)
+    assert returned(skipped) == %{jump: 0, title_changed?: false, inserted?: false}
+  end
+
+  def returning_bulk(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+    other = create!(resource, %{title: "z", score: 10})
+
+    %Ash.BulkResult{records: records, status: :success} =
+      Ash.bulk_update!([post, other], :update, %{score: 3},
+        return_records?: true,
+        returning: returning_exprs()
+      )
+
+    by_id = Map.new(records, &{&1.id, &1})
+    assert %{jump: 2} = returned(by_id[post.id])
+    assert %{jump: -7} = returned(by_id[other.id])
+
+    %Ash.BulkResult{records: [upserted], status: :success} =
+      Ash.bulk_create!([%{id: post.id, title: "b", score: 4}], resource, :create,
+        upsert?: true,
+        upsert_fields: [:title, :score],
+        return_records?: true,
+        returning: returning_exprs()
+      )
+
+    assert returned(upserted) == %{jump: 1, title_changed?: true, inserted?: false}
+
+    # Fresh records: Mnesia writes back the whole record it is given.
+    post = Ash.get!(resource, post.id)
+    other = Ash.get!(resource, other.id)
+
+    %Ash.BulkResult{records: records, status: :success} =
+      Ash.update_many!([{post, %{score: 14}}, {other, %{title: "y"}}], resource, :update,
+        strategy: [:atomic_batches, :stream],
+        return_records?: true,
+        returning: returning_exprs()
+      )
+
+    by_id = Map.new(records, &{&1.id, &1})
+    assert %{jump: 10, title_changed?: false} = returned(by_id[post.id])
+    assert %{jump: 0, title_changed?: true} = returned(by_id[other.id])
+  end
+
+  def returning_invalid(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    for {returning, message} <- [
+          {[x: Ash.Expr.expr(previous(nope))], ~r/no such attribute/},
+          {[x: Ash.Expr.expr(nope + 1)], ~r/Invalid `returning` expression :x/}
+        ] do
+      assert {:error, %Ash.Error.Invalid{} = error} =
+               post
+               |> Ash.Changeset.for_update(:update, %{score: 2})
+               |> Ash.update(returning: returning)
+
+      assert Exception.message(error) =~ message
+    end
+
+    assert Ash.get!(resource, post.id).score == 1
+
+    # `previous/1` means nothing outside a write's `returning`.
+    require Ash.Query
+
+    assert {:error, error} =
+             resource
+             |> Ash.Query.filter(previous(score) == 1)
+             |> Ash.read()
+
+    assert Exception.message(error) =~ "can only be used in the `returning` expressions"
+  end
+
   def previous_fields_unknown(resource) do
     post = create!(resource, %{title: "a", score: 1})
 
@@ -358,6 +488,11 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
   test "previous_fields on bulk writes", do: previous_fields_bulk(Post)
   test "previous_fields with an unknown attribute", do: previous_fields_unknown(Post)
   test "update_many", do: update_many(Post)
+  test "returning on an update", do: returning_update(Post)
+  test "returning on an upsert", do: returning_upsert(Post)
+  test "returning on writes that change nothing", do: returning_unchanged(Post)
+  test "returning on bulk writes", do: returning_bulk(Post)
+  test "invalid returning expressions", do: returning_invalid(Post)
 
   test "an atomic update reports the value it replaced" do
     post = create!(Post, %{title: "a", score: 1})
@@ -587,6 +722,32 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
       assert %Ash.NotLoaded{field: :secret} = previous.secret
     end
 
+    test "a returning result that reads a forbidden field is forbidden" do
+      post = secret_post()
+
+      record =
+        post
+        |> Ash.Changeset.for_update(:update, %{title: "b", secret: "s2"}, actor: @user)
+        |> Ash.update!(
+          returning: [
+            secret_changed?: Ash.Expr.expr(secret != previous(secret)),
+            title_changed?: Ash.Expr.expr(title != previous(title))
+          ]
+        )
+
+      assert %{
+               secret_changed?: %Ash.ForbiddenField{field: :secret_changed?},
+               title_changed?: true
+             } = Ash.Resource.get_metadata(record, :returning)
+
+      admin_record =
+        record
+        |> Ash.Changeset.for_update(:update, %{secret: "s3"}, actor: @admin)
+        |> Ash.update!(returning: [secret_changed?: Ash.Expr.expr(secret != previous(secret))])
+
+      assert %{secret_changed?: true} = Ash.Resource.get_metadata(admin_record, :returning)
+    end
+
     test "a change to only a forbidden field still counts as a change, without naming it" do
       post = secret_post()
 
@@ -605,6 +766,20 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
     test "the ETS data layer supports it, except for temporal resources" do
       assert Ash.DataLayer.data_layer_can?(Post, :return_previous)
       refute Ash.DataLayer.data_layer_can?(EtsVersioned, :return_previous)
+    end
+
+    test "returning is an error on temporal resources, before anything is written" do
+      refute Ash.DataLayer.data_layer_can?(EtsVersioned, :returning)
+
+      assert {:error,
+              %Ash.Error.Invalid{
+                errors: [%Ash.Error.Invalid.ReturningNotSupported{resource: EtsVersioned}]
+              }} =
+               EtsVersioned
+               |> Ash.Changeset.for_create(:create, %{name: "a"})
+               |> Ash.create(upsert?: true, returning: [n: Ash.Expr.expr(name)])
+
+      assert [] = Ash.read!(EtsVersioned)
     end
 
     test "asking for it is an error, before anything is written" do
@@ -703,4 +878,9 @@ defmodule Ash.Test.Actions.ReturnPreviousMnesiaTest do
   test "previous_fields on bulk writes", do: previous_fields_bulk(Post)
   test "previous_fields with an unknown attribute", do: previous_fields_unknown(Post)
   test "update_many", do: update_many(Post)
+  test "returning on an update", do: returning_update(Post)
+  test "returning on an upsert", do: returning_upsert(Post)
+  test "returning on writes that change nothing", do: returning_unchanged(Post)
+  test "returning on bulk writes", do: returning_bulk(Post)
+  test "invalid returning expressions", do: returning_invalid(Post)
 end

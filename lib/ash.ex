@@ -409,6 +409,12 @@ defmodule Ash do
       doc: """
       With `return_previous?: true`, the attributes whose previous values `:previous_record` holds: `:all` (the default), a list of attributes, or `{:all_except, attributes}`. The others are `%Ash.NotLoaded{}` in it. This only limits what is returned: `:changed_attributes` and `:changed?` still cover every attribute the write returns. See `Ash.DataLayer.PreviousValues`.
       """
+    ],
+    returning: [
+      type: :keyword_list,
+      doc: """
+      Named expressions for the write to evaluate on each record it returns, with results in the record's `:returning` metadata. In them, a field refers to its value after the write, and `previous(field)` to its value before it. Give an expression, or `calc(expression, type: type)` to cast its result. A data layer that supports it (`Ash.DataLayer.data_layer_can?(resource, :returning)`) evaluates them in the write itself: AshPostgres computes them in the statement's `RETURNING` clause. See `Ash.DataLayer.Returning`.
+      """
     ]
   ]
 

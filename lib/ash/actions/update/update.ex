@@ -34,6 +34,7 @@ defmodule Ash.Actions.Update do
 
   def run(domain, changeset, action, opts) do
     opts = Helpers.put_return_previous_context(opts)
+    changeset = Helpers.ensure_returning_selected_on_changeset(changeset, opts)
 
     if error = Helpers.return_previous_error(changeset.resource, opts) do
       {:error, Ash.Error.to_error_class(error, changeset: changeset)}
@@ -621,13 +622,9 @@ defmodule Ash.Actions.Update do
                                  %{
                                    data
                                    | __metadata__:
-                                       Map.merge(
+                                       Helpers.merge_write_metadata(
                                          changeset.data.__metadata__,
-                                         Map.take(data.__metadata__, [
-                                           :previous_record,
-                                           :changed_attributes,
-                                           :changed?
-                                         ])
+                                         data.__metadata__
                                        )
                                  }}
 

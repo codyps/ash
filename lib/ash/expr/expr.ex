@@ -74,6 +74,7 @@ defmodule Ash.Expr do
              is_struct(value, Ash.Query.Exists) or
              is_struct(value, Ash.Query.Parent) or
              is_struct(value, Ash.Query.UpsertConflict) or
+             is_struct(value, Ash.Query.Previous) or
              is_struct(value, Ash.CustomExpression) or
              (is_struct(value) and is_map_key(value, :__predicate__?)) do
     true
@@ -384,6 +385,7 @@ defmodule Ash.Expr do
   end
 
   def can_return_nil?(%Ash.Query.UpsertConflict{}), do: true
+  def can_return_nil?(%Ash.Query.Previous{}), do: true
 
   def can_return_nil?(%Ash.Query.Exists{}), do: false
 
@@ -842,6 +844,17 @@ defmodule Ash.Expr do
     soft_escape(
       quote do
         Ash.Query.Parent.new(unquote(expr))
+      end,
+      escape?
+    )
+  end
+
+  def do_expr({:previous, _, [expr]}, escape?) do
+    expr = do_expr(expr, escape?)
+
+    soft_escape(
+      quote do
+        Ash.Query.Previous.new(unquote(expr))
       end,
       escape?
     )
@@ -2130,8 +2143,8 @@ defmodule Ash.Expr do
       %{__struct__: Ash.Query.Parent, expr: expr} ->
         determine_type(expr)
 
-      %{__struct__: Ash.Query.UpsertConflict, attribute: attribute, resource: resource}
-      when not is_nil(resource) ->
+      %{__struct__: struct, attribute: attribute, resource: resource}
+      when struct in [Ash.Query.UpsertConflict, Ash.Query.Previous] and not is_nil(resource) ->
         case Ash.Resource.Info.attribute(resource, attribute) do
           %Ash.Resource.Attribute{} = attribute ->
             determine_type(%Ash.Query.Ref{

@@ -12,21 +12,85 @@ defmodule Ash.Actions.Helpers do
   # values. It travels in the private context, as `return_previous?`, which reaches every
   # changeset a create, update or bulk action builds, including the atomic ones.
   def put_return_previous_context(opts) do
-    if opts[:return_previous?] do
-      private =
+    private =
+      if opts[:return_previous?] do
         case opts[:previous_fields] do
           fields when fields in [nil, :all] -> %{return_previous?: true}
           fields -> %{return_previous?: true, previous_fields: fields}
         end
+      else
+        %{}
+      end
 
+    private =
+      case opts[:returning] do
+        returning when returning in [nil, []] -> private
+        returning -> Map.put(private, :returning, returning)
+      end
+
+    if private == %{} do
+      opts
+    else
       Keyword.update(
         opts,
         :context,
         %{private: private},
         &Ash.Helpers.deep_merge_maps(&1 || %{}, %{private: private})
       )
-    else
-      opts
+    end
+  end
+
+  @doc false
+  # Keeps, on a record a data layer wrote, what it reported about the write itself: previous
+  # values (`return_previous?`) and `returning` results.
+  def merge_write_metadata(metadata, written) do
+    private =
+      case written[:private] do
+        %{returning_attributes: attributes} ->
+          Map.put(metadata[:private] || %{}, :returning_attributes, attributes)
+
+        _ ->
+          metadata[:private]
+      end
+
+    metadata
+    |> Map.merge(
+      Map.take(written, [:previous_record, :changed_attributes, :changed?, :returning])
+    )
+    |> then(&if(private, do: Map.put(&1, :private, private), else: &1))
+  end
+
+  @doc false
+  # The `returning` expressions are hidden by field policies through the attributes they read
+  # (see `Ash.DataLayer.Returning.restrict_to_visible/1`), so those have to be selected.
+  def ensure_returning_selected(opts, resource) do
+    case returning_attributes(resource, opts[:returning], opts) do
+      [] ->
+        opts
+
+      attributes ->
+        select =
+          opts[:select] ||
+            MapSet.to_list(Ash.Resource.Info.selected_by_default_attribute_names(resource))
+
+        Keyword.put(opts, :select, Enum.uniq(List.wrap(select) ++ attributes))
+    end
+  end
+
+  @doc false
+  def ensure_returning_selected_on_changeset(changeset, opts) do
+    case returning_attributes(changeset.resource, opts[:returning], opts) do
+      [] -> changeset
+      attributes -> Ash.Changeset.ensure_selected(changeset, attributes)
+    end
+  end
+
+  defp returning_attributes(_resource, returning, _opts) when returning in [nil, []], do: []
+
+  defp returning_attributes(resource, returning, opts) do
+    case Ash.DataLayer.Returning.normalize(resource, returning, actor: opts[:actor]) do
+      {:ok, specs} -> specs |> Enum.flat_map(& &1.attributes) |> Enum.uniq()
+      {:error, _} -> []
     end
   end
 
@@ -47,6 +111,26 @@ defmodule Ash.Actions.Helpers do
       true ->
         nil
     end
+    |> case do
+      nil -> returning_error(resource, opts)
+      error -> error
+    end
+  end
+
+  defp returning_error(resource, opts) do
+    cond do
+      opts[:returning] in [nil, []] ->
+        nil
+
+      !Ash.DataLayer.data_layer_can?(resource, :returning) ->
+        Ash.Error.Invalid.ReturningNotSupported.exception(resource: resource)
+
+      true ->
+        case Ash.DataLayer.Returning.normalize(resource, opts[:returning], actor: opts[:actor]) do
+          {:ok, _} -> nil
+          {:error, error} -> error
+        end
+    end
   end
 
   @doc false
@@ -63,13 +147,17 @@ defmodule Ash.Actions.Helpers do
   # Nothing was written for this changeset. When the write's previous values were asked for
   # (`return_previous?`), the record is its own previous record, and nothing changed.
   def put_unchanged_write_metadata(record, changeset) do
-    if Ash.DataLayer.PreviousValues.requested?(changeset) do
-      Ash.DataLayer.PreviousValues.put_unchanged(record,
-        keep: Ash.DataLayer.PreviousValues.previous_fields(changeset)
-      )
-    else
-      record
-    end
+    record =
+      if Ash.DataLayer.PreviousValues.requested?(changeset) do
+        Ash.DataLayer.PreviousValues.put_unchanged(record,
+          keep: Ash.DataLayer.PreviousValues.previous_fields(changeset)
+        )
+      else
+        record
+      end
+
+    {:ok, record} = Ash.DataLayer.Returning.maybe_put({:ok, record}, changeset, :unchanged)
+    record
   end
 
   # Keep instrumentation at authorization boundaries, rather than inside policy
@@ -1265,6 +1353,7 @@ defmodule Ash.Actions.Helpers do
           record
       end)
       |> Ash.DataLayer.PreviousValues.restrict_to_visible()
+      |> Ash.DataLayer.Returning.restrict_to_visible()
     end
   end
 

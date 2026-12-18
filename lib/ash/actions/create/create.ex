@@ -16,6 +16,7 @@ defmodule Ash.Actions.Create do
   def run(domain, changeset, action, opts) do
     is_upsert? = changeset.context[:private][:upsert?]
     opts = Helpers.put_return_previous_context(opts)
+    changeset = Helpers.ensure_returning_selected_on_changeset(changeset, opts)
 
     create_atomics_unsupported? =
       changeset.create_atomics != [] &&

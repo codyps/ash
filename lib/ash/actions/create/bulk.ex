@@ -14,6 +14,7 @@ defmodule Ash.Actions.Create.Bulk do
       opts
       |> Ash.Actions.Helpers.apply_scope_to_opts()
       |> Ash.Actions.Helpers.put_return_previous_context()
+      |> Ash.Actions.Helpers.ensure_returning_selected(resource)
 
     Ash.Actions.Helpers.check_return_previous_support!(resource, opts)
     action = Ash.Resource.Info.action(resource, action_name)

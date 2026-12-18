@@ -656,6 +656,16 @@ defmodule Ash.Filter.Runtime do
   end
 
   defp resolve_expr(
+         %Ash.Query.Previous{} = expr,
+         _record,
+         _parent,
+         _resource,
+         _ctx
+       ) do
+    {:error, "#{inspect(expr)} not implemented for data source"}
+  end
+
+  defp resolve_expr(
          %Ash.Query.UpsertConflict{} = expr,
          _record,
          _parent,

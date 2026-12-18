@@ -541,6 +541,7 @@ defmodule Ash.DataLayer.Ets do
   def can?(_, :upsert), do: true
   # A temporal write can split or supersede versions, which has no single previous record.
   def can?(resource, :return_previous), do: !Ash.Resource.Info.temporal?(resource)
+  def can?(resource, :returning), do: !Ash.Resource.Info.temporal?(resource)
   def can?(_, :calculate), do: true
   def can?(_, :aggregate_filter), do: true
   def can?(_, :aggregate_sort), do: true
@@ -2429,6 +2430,7 @@ defmodule Ash.DataLayer.Ets do
           |> create(changeset, from_bulk_create?)
           |> set_upsert_action(:create)
           |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :inserted)
+          |> Ash.DataLayer.Returning.maybe_put(changeset, :inserted)
 
         {:ok, [result]} ->
           with {:ok, conflicting_upsert_values} <- Ash.Changeset.apply_attributes(changeset),
@@ -2456,6 +2458,7 @@ defmodule Ash.DataLayer.Ets do
               resource
               |> skipped_upsert(changeset, result)
               |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :unchanged)
+              |> Ash.DataLayer.Returning.maybe_put(changeset, :unchanged)
 
             {:error, reason} ->
               {:error, reason}
@@ -3549,7 +3552,9 @@ defmodule Ash.DataLayer.Ets do
             {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}}}
           end
 
-        Ash.DataLayer.PreviousValues.maybe_put(result, changeset, {:previous, previous})
+        result
+        |> Ash.DataLayer.PreviousValues.maybe_put(changeset, {:previous, previous})
+        |> Ash.DataLayer.Returning.maybe_put(changeset, {:previous, previous})
       else
         # Nothing has ever been written for this tenant, so the record cannot exist.
         :no_table ->
@@ -3569,7 +3574,8 @@ defmodule Ash.DataLayer.Ets do
   # (see `Ash.DataLayer.PreviousValues`). It is read under the record's lock, so it is what the
   # update writes over.
   defp previous_record(table, pkey, resource, changeset) do
-    if Ash.DataLayer.PreviousValues.requested?(changeset) do
+    if Ash.DataLayer.PreviousValues.requested?(changeset) or
+         Ash.DataLayer.Returning.requested?(changeset) do
       case get_object(table, pkey) do
         {:ok, {_key, record}} when is_map(record) -> cast_record(record, resource)
         _ -> {:ok, nil}

@@ -41,6 +41,7 @@ defmodule Ash.Actions.Update.UpdateMany do
       |> Ash.Actions.Helpers.set_opts(domain)
       |> Keyword.put(:domain, domain)
       |> Ash.Actions.Helpers.put_return_previous_context()
+      |> Ash.Actions.Helpers.ensure_returning_selected(resource)
 
     strategy = List.wrap(opts[:strategy] || [:atomic_batches])
     changeset_opts = changeset_opts(domain, opts)
