@@ -318,7 +318,7 @@ Ash.Resource.get_metadata(post, :previous_record)
 
 Every attribute is compared, including update defaults: an upsert that rewrites a row with the same values still sets `updated_at`, so it reports `changed?: true` with `changed_attributes: [:updated_at]`. Use `Ash.Resource.changed?(post, except: [:updated_at])` to ask whether anything else changed, or an `upsert_condition` to skip such writes entirely. A skipped upsert reports itself as its own previous record, with `changed?: false`. The same option works for `Ash.bulk_create/4` with `upsert?: true` and for updates. See `Ash.DataLayer.PreviousValues` for the details.
 
-The data layer must support it: `Ash.DataLayer.data_layer_can?(resource, :return_previous)`. The ETS and Mnesia data layers do (except for temporal resources), and AshPostgres does on PostgreSQL 18+. Otherwise, the action fails with `Ash.Error.Invalid.ReturnPreviousNotSupported` before anything is written.
+To return only some previous values, pass `previous_fields`, as for updates (see the update actions guide). The data layer must support it: `Ash.DataLayer.data_layer_can?(resource, :return_previous)`. The ETS and Mnesia data layers do (except for temporal resources), and AshPostgres does on PostgreSQL 18+. Otherwise, the action fails with `Ash.Error.Invalid.ReturnPreviousNotSupported` before anything is written.
 
 ### Atomic Updates and Atomic Sets
 

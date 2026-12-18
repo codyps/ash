@@ -164,6 +164,146 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
     assert DateTime.after?(changed.updated_at, post.updated_at)
     assert {true, [:score, :updated_at], %{score: 1}} = meta(changed)
   end
+
+  # `previous_fields` limits what the previous record holds, not what is compared.
+  def previous_fields_list(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+    tick()
+
+    updated =
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "b", score: 2})
+      |> Ash.update!(return_previous?: true, previous_fields: [:title])
+
+    assert {true, [:title, :score, :updated_at], previous} = meta(updated)
+    assert previous.title == "a"
+    assert %Ash.NotLoaded{field: :score, type: :attribute} = previous.score
+    assert %Ash.NotLoaded{field: :updated_at} = previous.updated_at
+    assert %Ash.NotLoaded{field: :id} = previous.id
+  end
+
+  def previous_fields_all_except(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+    tick()
+
+    upserted =
+      upsert!(resource, %{id: post.id, title: "a", score: 2},
+        previous_fields: {:all_except, [:updated_at, :inserted_at]}
+      )
+
+    assert {true, [:score, :updated_at], previous} = meta(upserted)
+    assert %{id: id, title: "a", score: 1} = previous
+    assert id == post.id
+    assert %Ash.NotLoaded{} = previous.updated_at
+    assert %Ash.NotLoaded{} = previous.inserted_at
+  end
+
+  def previous_fields_unchanged(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    updated =
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "a"})
+      |> Ash.update!(return_previous?: true, previous_fields: [:score])
+
+    assert {false, [], %{score: 1, title: %Ash.NotLoaded{}}} = meta(updated)
+
+    skipped =
+      upsert!(resource, %{id: post.id, title: "a", score: 1},
+        upsert_condition: Ash.Expr.expr(false),
+        return_skipped_upsert?: true,
+        previous_fields: [:score]
+      )
+
+    assert Ash.Resource.get_metadata(skipped, :upsert_skipped)
+    assert {false, [], %{score: 1, title: %Ash.NotLoaded{}}} = meta(skipped)
+  end
+
+  def previous_fields_bulk(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+    tick()
+
+    %Ash.BulkResult{records: [updated], status: :success} =
+      Ash.bulk_update!([post], :update, %{score: 2},
+        return_records?: true,
+        return_previous?: true,
+        previous_fields: [:title]
+      )
+
+    assert {true, [:score, :updated_at], %{title: "a", score: %Ash.NotLoaded{}}} = meta(updated)
+
+    %Ash.BulkResult{records: [upserted], status: :success} =
+      Ash.bulk_create!([%{id: post.id, title: "b", score: 2}], resource, :create,
+        upsert?: true,
+        upsert_fields: [:title, :score],
+        return_records?: true,
+        return_previous?: true,
+        previous_fields: [:score]
+      )
+
+    assert {true, [:title, :updated_at], %{score: 2, title: %Ash.NotLoaded{}}} = meta(upserted)
+  end
+
+  def update_many(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+    other = create!(resource, %{title: "z", score: 2})
+    tick()
+
+    %Ash.BulkResult{records: records, status: :success} =
+      Ash.update_many!([{post, %{score: 2}}, {other, %{title: "z"}}], resource, :update,
+        strategy: [:atomic_batches, :stream],
+        return_records?: true,
+        return_previous?: true,
+        previous_fields: [:score]
+      )
+
+    by_id = Map.new(records, &{&1.id, &1})
+
+    assert {true, [:score, :updated_at], %{score: 1, title: %Ash.NotLoaded{}}} =
+             meta(by_id[post.id])
+
+    assert {false, [], %{score: 2, title: %Ash.NotLoaded{}}} = meta(by_id[other.id])
+
+    assert %Ash.BulkResult{status: :error, errors: [%Ash.Error.Invalid{} = error]} =
+             Ash.update_many([{post, %{score: 3}}], resource, :update,
+               return_records?: true,
+               return_previous?: true,
+               previous_fields: [:nope]
+             )
+
+    assert Exception.message(error) =~ "No such attribute nope"
+    assert Ash.get!(resource, post.id).score == 2
+  end
+
+  def previous_fields_unknown(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    assert {:error,
+            %Ash.Error.Invalid{errors: [%Ash.Error.Query.NoSuchAttribute{attribute: :nope}]}} =
+             post
+             |> Ash.Changeset.for_update(:update, %{title: "b"})
+             |> Ash.update(return_previous?: true, previous_fields: [:nope])
+
+    assert {:error,
+            %Ash.Error.Invalid{errors: [%Ash.Error.Query.NoSuchAttribute{attribute: :nope}]}} =
+             resource
+             |> Ash.Changeset.for_create(:create, %{id: post.id, title: "b"})
+             |> Ash.create(
+               upsert?: true,
+               return_previous?: true,
+               previous_fields: {:all_except, [:nope]}
+             )
+
+    assert_raise Ash.Error.Invalid, ~r/No such attribute nope/, fn ->
+      Ash.bulk_update!([post], :update, %{title: "b"},
+        return_records?: true,
+        return_previous?: true,
+        previous_fields: [:nope]
+      )
+    end
+
+    assert Ash.get!(resource, post.id).title == "a"
+  end
 end
 
 defmodule Ash.Test.Actions.ReturnPreviousTest do
@@ -211,6 +351,13 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
 
   test "upsert that only touches updated_at on change",
     do: upsert_touches_updated_at_only_on_change(Post)
+
+  test "previous_fields with a list", do: previous_fields_list(Post)
+  test "previous_fields with all_except", do: previous_fields_all_except(Post)
+  test "previous_fields on writes that change nothing", do: previous_fields_unchanged(Post)
+  test "previous_fields on bulk writes", do: previous_fields_bulk(Post)
+  test "previous_fields with an unknown attribute", do: previous_fields_unknown(Post)
+  test "update_many", do: update_many(Post)
 
   test "an atomic update reports the value it replaced" do
     post = create!(Post, %{title: "a", score: 1})
@@ -427,6 +574,19 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
       |> assert_secret_visible()
     end
 
+    test "a forbidden field that was not asked for stays not loaded" do
+      post = secret_post()
+
+      record =
+        post
+        |> Ash.Changeset.for_update(:update, %{title: "b", secret: "s2"}, actor: @user)
+        |> Ash.update!(return_previous?: true, previous_fields: [:title])
+
+      assert {true, [:title], previous} = meta(record)
+      assert previous.title == "a"
+      assert %Ash.NotLoaded{field: :secret} = previous.secret
+    end
+
     test "a change to only a forbidden field still counts as a change, without naming it" do
       post = secret_post()
 
@@ -536,4 +696,11 @@ defmodule Ash.Test.Actions.ReturnPreviousMnesiaTest do
 
   test "upsert that only touches updated_at on change",
     do: upsert_touches_updated_at_only_on_change(Post)
+
+  test "previous_fields with a list", do: previous_fields_list(Post)
+  test "previous_fields with all_except", do: previous_fields_all_except(Post)
+  test "previous_fields on writes that change nothing", do: previous_fields_unchanged(Post)
+  test "previous_fields on bulk writes", do: previous_fields_bulk(Post)
+  test "previous_fields with an unknown attribute", do: previous_fields_unknown(Post)
+  test "update_many", do: update_many(Post)
 end

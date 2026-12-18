@@ -203,7 +203,13 @@ Ash.Resource.get_metadata(ticket, :previous_record).status
 # => :open
 ```
 
-The previous record is what the data layer replaced, which may differ from the record you passed in if it was changed concurrently. Every attribute is compared, including update defaults like `updated_at`. To ask about particular attributes, use `Ash.Resource.changed?/2`, for example `Ash.Resource.changed?(ticket, except: [:updated_at])`. This works for single updates and for `Ash.bulk_update/4` with any strategy (with `return_records?: true`), as long as the data layer supports it (see `Ash.DataLayer.PreviousValues`).
+The previous record is what the data layer replaced, which may differ from the record you passed in if it was changed concurrently. Every attribute is compared, including update defaults like `updated_at`. To ask about particular attributes, use `Ash.Resource.changed?/2`, for example `Ash.Resource.changed?(ticket, except: [:updated_at])`. This works for single updates, for `Ash.bulk_update/4` with any strategy, and for `Ash.update_many/4` (both with `return_records?: true`), as long as the data layer supports it (see `Ash.DataLayer.PreviousValues`).
+
+To return only some previous values, pass `previous_fields`: a list of attributes, or `{:all_except, attributes}`. The others are `%Ash.NotLoaded{}` in the previous record. This does not limit what is compared: `:changed_attributes` and `:changed?` still cover every attribute the update returns.
+
+```elixir
+Ash.update!(ticket, %{status: :closed}, return_previous?: true, previous_fields: [:status])
+```
 
 Field policies apply to the previous record as they do to the returned one: an attribute the actor can't read is an `%Ash.ForbiddenField{}` in both, and is left out of `:changed_attributes`. `:changed?` still describes the whole write, so it is `true` even when only a hidden attribute changed.
 

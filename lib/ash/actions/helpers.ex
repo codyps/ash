@@ -13,11 +13,17 @@ defmodule Ash.Actions.Helpers do
   # changeset a create, update or bulk action builds, including the atomic ones.
   def put_return_previous_context(opts) do
     if opts[:return_previous?] do
+      private =
+        case opts[:previous_fields] do
+          fields when fields in [nil, :all] -> %{return_previous?: true}
+          fields -> %{return_previous?: true, previous_fields: fields}
+        end
+
       Keyword.update(
         opts,
         :context,
-        %{private: %{return_previous?: true}},
-        &Ash.Helpers.deep_merge_maps(&1 || %{}, %{private: %{return_previous?: true}})
+        %{private: private},
+        &Ash.Helpers.deep_merge_maps(&1 || %{}, %{private: private})
       )
     else
       opts
@@ -25,12 +31,29 @@ defmodule Ash.Actions.Helpers do
   end
 
   @doc false
-  # Raises unless the resource's data layer can report previous values, if they were asked for.
+  # Why previous values that were asked for can't be returned, or `nil`: the data layer can't
+  # report them, or `previous_fields` names an attribute the resource doesn't have.
+  def return_previous_error(resource, opts) do
+    cond do
+      !opts[:return_previous?] ->
+        nil
+
+      !Ash.DataLayer.data_layer_can?(resource, :return_previous) ->
+        Ash.Error.Invalid.ReturnPreviousNotSupported.exception(resource: resource)
+
+      unknown = Ash.DataLayer.PreviousValues.unknown_field(resource, opts[:previous_fields]) ->
+        Ash.Error.Query.NoSuchAttribute.exception(resource: resource, attribute: unknown)
+
+      true ->
+        nil
+    end
+  end
+
+  @doc false
+  # Raises unless the previous values that were asked for can be returned.
   def check_return_previous_support!(resource, opts) do
-    if opts[:return_previous?] && !Ash.DataLayer.data_layer_can?(resource, :return_previous) do
-      raise Ash.Error.to_error_class(
-              Ash.Error.Invalid.ReturnPreviousNotSupported.exception(resource: resource)
-            )
+    if error = return_previous_error(resource, opts) do
+      raise Ash.Error.to_error_class(error)
     end
 
     :ok
@@ -41,7 +64,9 @@ defmodule Ash.Actions.Helpers do
   # (`return_previous?`), the record is its own previous record, and nothing changed.
   def put_unchanged_write_metadata(record, changeset) do
     if Ash.DataLayer.PreviousValues.requested?(changeset) do
-      Ash.DataLayer.PreviousValues.put_unchanged(record)
+      Ash.DataLayer.PreviousValues.put_unchanged(record,
+        keep: Ash.DataLayer.PreviousValues.previous_fields(changeset)
+      )
     else
       record
     end

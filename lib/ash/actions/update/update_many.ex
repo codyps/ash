@@ -40,11 +40,18 @@ defmodule Ash.Actions.Update.UpdateMany do
       |> Ash.Actions.Helpers.apply_scope_to_opts()
       |> Ash.Actions.Helpers.set_opts(domain)
       |> Keyword.put(:domain, domain)
+      |> Ash.Actions.Helpers.put_return_previous_context()
 
     strategy = List.wrap(opts[:strategy] || [:atomic_batches])
     changeset_opts = changeset_opts(domain, opts)
 
-    case Ash.Actions.Helpers.Bulk.validate_multitenancy(resource, action, opts) do
+    validated =
+      case Ash.Actions.Helpers.return_previous_error(resource, opts) do
+        nil -> Ash.Actions.Helpers.Bulk.validate_multitenancy(resource, action, opts)
+        error -> {:error, error}
+      end
+
+    case validated do
       {:error, error} ->
         %Ash.BulkResult{
           status: :error,

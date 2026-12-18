@@ -28,13 +28,8 @@ defmodule Ash.Actions.Create do
           else: true
 
     cond do
-      opts[:return_previous?] &&
-          !Ash.DataLayer.data_layer_can?(changeset.resource, :return_previous) ->
-        {:error,
-         Ash.Error.to_error_class(
-           Ash.Error.Invalid.ReturnPreviousNotSupported.exception(resource: changeset.resource),
-           changeset: changeset
-         )}
+      error = Helpers.return_previous_error(changeset.resource, opts) ->
+        {:error, Ash.Error.to_error_class(error, changeset: changeset)}
 
       create_atomics_unsupported? ->
         {:error,

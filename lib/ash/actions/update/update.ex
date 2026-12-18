@@ -35,13 +35,8 @@ defmodule Ash.Actions.Update do
   def run(domain, changeset, action, opts) do
     opts = Helpers.put_return_previous_context(opts)
 
-    if opts[:return_previous?] &&
-         !Ash.DataLayer.data_layer_can?(changeset.resource, :return_previous) do
-      {:error,
-       Ash.Error.to_error_class(
-         Ash.Error.Invalid.ReturnPreviousNotSupported.exception(resource: changeset.resource),
-         changeset: changeset
-       )}
+    if error = Helpers.return_previous_error(changeset.resource, opts) do
+      {:error, Ash.Error.to_error_class(error, changeset: changeset)}
     else
       run_supported(domain, changeset, action, opts)
     end

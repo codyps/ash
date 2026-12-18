@@ -396,6 +396,19 @@ defmodule Ash do
       doc: """
       Whether to report, on each returned record, its values from before the write and whether the write changed it, as `:previous_record`, `:changed_attributes` and `:changed?` metadata. Applies to updates and upserts. Requires a data layer that supports it (`Ash.DataLayer.data_layer_can?(resource, :return_previous)`). See `Ash.DataLayer.PreviousValues`.
       """
+    ],
+    previous_fields: [
+      type:
+        {:or,
+         [
+           {:literal, :all},
+           {:tuple, [{:literal, :all_except}, {:wrap_list, :atom}]},
+           {:wrap_list, :atom}
+         ]},
+      default: :all,
+      doc: """
+      With `return_previous?: true`, the attributes whose previous values `:previous_record` holds: `:all` (the default), a list of attributes, or `{:all_except, attributes}`. The others are `%Ash.NotLoaded{}` in it. This only limits what is returned: `:changed_attributes` and `:changed?` still cover every attribute the write returns. See `Ash.DataLayer.PreviousValues`.
+      """
     ]
   ]
 
@@ -4113,6 +4126,11 @@ defmodule Ash do
     * `:return_notifications?` - Whether to return notifications instead of sending them
       (default `false`).
     * `:select` - The fields to return when `return_records?: true`.
+    * `:return_previous?` - With `return_records?: true`, whether to report each record's values
+      from before the write, and whether the write changed it (default `false`). See
+      `Ash.DataLayer.PreviousValues`.
+    * `:previous_fields` - With `return_previous?: true`, the attributes the previous record
+      holds: `:all` (the default), a list of attributes, or `{:all_except, attributes}`.
     * Plus the usual `:actor`, `:tenant`, `:as_of`, `:authorize?`, `:context`, `:timeout` and
       `:domain` options.
   """

@@ -21,6 +21,11 @@ defmodule Ash.DataLayer.PreviousValues do
   describes what the write did to the stored record. To ask whether particular attributes
   changed, use `Ash.Resource.changed?/2`.
 
+  The `previous_fields` option limits which attributes `:previous_record` holds (see
+  `previous_fields/1`). The others are `%Ash.NotLoaded{}` in it. It does not limit what is
+  compared: a data layer that does not return an attribute's previous value can still tell
+  whether it changed, and pass that to `put_metadata/3` as `:changes`.
+
   Field policies apply to this metadata as they apply to the returned record: an attribute the
   actor can't read is an `%Ash.ForbiddenField{}` in `:previous_record` too, and is left out of
   `:changed_attributes`. `:changed?` still describes the whole write, so it is `true` when only a
@@ -35,18 +40,57 @@ defmodule Ash.DataLayer.PreviousValues do
   def requested?(_), do: false
 
   @doc """
+  The attributes whose previous values the changeset asks for (its `previous_fields` option), in
+  the order the resource declares them. All attributes, unless the option limits them.
+  """
+  @spec previous_fields(Ash.Changeset.t()) :: [atom]
+  def previous_fields(%{resource: resource, context: context}) do
+    attributes = Enum.map(Ash.Resource.Info.attributes(resource), & &1.name)
+
+    case context[:private][:previous_fields] do
+      fields when fields in [nil, :all] -> attributes
+      {:all_except, except} -> Enum.reject(attributes, &(&1 in List.wrap(except)))
+      fields -> Enum.filter(attributes, &(&1 in List.wrap(fields)))
+    end
+  end
+
+  @doc false
+  # The first attribute named by a `previous_fields` option that the resource doesn't have.
+  def unknown_field(resource, previous_fields) do
+    fields =
+      case previous_fields do
+        fields when fields in [nil, :all] -> []
+        {:all_except, fields} -> List.wrap(fields)
+        fields -> List.wrap(fields)
+      end
+
+    Enum.find(fields, &is_nil(Ash.Resource.Info.attribute(resource, &1)))
+  end
+
+  @doc """
   Puts the previous-values metadata on `record`.
 
-  `previous` is the record before the write, or `nil` if the write inserted it. `fields` are the
-  attributes both records hold, and defaults to all of the resource's attributes.
+  `previous` is the record before the write, or `nil` if the write inserted it.
+
+  ## Options
+
+  - `:fields` - the attributes whose values both records hold, which are compared. Defaults to
+    all of the resource's attributes.
+  - `:changes` - for attributes whose previous value the data layer did not return, whether the
+    write changed them: a map of attribute to boolean. These count as compared.
+  - `:keep` - the attributes `:previous_record` holds (see `previous_fields/1`). The others are
+    `%Ash.NotLoaded{}` in it. Defaults to all of them.
   """
-  @spec put_metadata(Ash.Resource.Record.t(), Ash.Resource.Record.t() | nil, [atom] | nil) ::
+  @spec put_metadata(Ash.Resource.Record.t(), Ash.Resource.Record.t() | nil, Keyword.t()) ::
           Ash.Resource.Record.t()
-  def put_metadata(%resource{} = record, previous, fields \\ nil) do
+  def put_metadata(%resource{} = record, previous, opts \\ []) do
+    fields = opts[:fields]
+    changes = opts[:changes] || %{}
+
     # In the order the resource declares its attributes, whatever order `fields` is in.
     compared =
       for %{name: name} <- Ash.Resource.Info.attributes(resource),
-          is_nil(fields) or name in fields,
+          is_nil(fields) or name in fields or Map.has_key?(changes, name),
           do: name
 
     changed =
@@ -55,17 +99,27 @@ defmodule Ash.DataLayer.PreviousValues do
           compared
 
         previous ->
-          Enum.reject(compared, fn field ->
-            attribute = Ash.Resource.Info.attribute(resource, field)
+          Enum.filter(compared, fn field ->
+            case Map.fetch(changes, field) do
+              {:ok, changed?} ->
+                changed?
 
-            Ash.Type.equal?(attribute.type, Map.get(previous, field), Map.get(record, field))
+              :error ->
+                attribute = Ash.Resource.Info.attribute(resource, field)
+
+                not Ash.Type.equal?(
+                  attribute.type,
+                  Map.get(previous, field),
+                  Map.get(record, field)
+                )
+            end
           end)
       end
 
     previous =
       case previous do
         nil -> nil
-        previous -> %{previous | __metadata__: %{}}
+        previous -> keep(%{previous | __metadata__: %{}}, opts[:keep])
       end
 
     record
@@ -77,21 +131,38 @@ defmodule Ash.DataLayer.PreviousValues do
   @doc """
   Puts the previous-values metadata on a record the write left as it was, such as an upsert
   skipped by its condition: it is its own previous record, and nothing changed.
+
+  Takes the `:keep` option of `put_metadata/3`.
   """
-  @spec put_unchanged(Ash.Resource.Record.t()) :: Ash.Resource.Record.t()
-  def put_unchanged(record) do
+  @spec put_unchanged(Ash.Resource.Record.t(), Keyword.t()) :: Ash.Resource.Record.t()
+  def put_unchanged(record, opts \\ []) do
     record
-    |> Ash.Resource.put_metadata(:previous_record, %{record | __metadata__: %{}})
+    |> Ash.Resource.put_metadata(
+      :previous_record,
+      keep(%{record | __metadata__: %{}}, opts[:keep])
+    )
     |> Ash.Resource.put_metadata(:changed_attributes, [])
     |> Ash.Resource.put_metadata(:changed?, false)
+  end
+
+  defp keep(previous, nil), do: previous
+
+  defp keep(%resource{} = previous, keep) do
+    resource
+    |> Ash.Resource.Info.attributes()
+    |> Enum.reject(&(&1.name in keep))
+    |> Enum.reduce(previous, fn %{name: name}, previous ->
+      Map.put(previous, name, %Ash.NotLoaded{field: name, type: :attribute})
+    end)
   end
 
   @doc """
   Hides, in the previous-values metadata, the attributes that field policies hid on `record`.
 
   Each attribute that is an `%Ash.ForbiddenField{}` on `record` becomes one in
-  `:previous_record` too, and is removed from `:changed_attributes`. `:changed?` is kept as it
-  is. Records without previous-values metadata are returned as they are.
+  `:previous_record` too (unless it was not returned there), and is removed from
+  `:changed_attributes`. `:changed?` is kept as it is. Records without previous-values metadata
+  are returned as they are.
   """
   @spec restrict_to_visible(Ash.Resource.Record.t()) :: Ash.Resource.Record.t()
   def restrict_to_visible(%_{__metadata__: %{changed_attributes: changed} = metadata} = record)
@@ -106,7 +177,13 @@ defmodule Ash.DataLayer.PreviousValues do
         case metadata[:previous_record] do
           %_{} = previous ->
             Enum.reduce(forbidden, previous, fn field, previous ->
-              Map.put(previous, field, %Ash.ForbiddenField{field: field, type: :attribute})
+              case Map.get(previous, field) do
+                %Ash.NotLoaded{} ->
+                  previous
+
+                _ ->
+                  Map.put(previous, field, %Ash.ForbiddenField{field: field, type: :attribute})
+              end
             end)
 
           other ->
@@ -122,16 +199,19 @@ defmodule Ash.DataLayer.PreviousValues do
   def restrict_to_visible(record), do: record
 
   @doc """
-  Applies `put_metadata/3` or `put_unchanged/1` to an `{:ok, record}` result, when the changeset
-  asks for previous values. Other results are returned as they are.
+  Applies `put_metadata/3` or `put_unchanged/2` to an `{:ok, record}` result, when the changeset
+  asks for previous values, keeping the attributes it asks for (`previous_fields/1`). Other
+  results are returned as they are.
   """
   @spec maybe_put(term, Ash.Changeset.t(), :inserted | :unchanged | {:previous, term}) :: term
   def maybe_put({:ok, record}, changeset, how) do
     if requested?(changeset) do
+      keep = previous_fields(changeset)
+
       case how do
-        :inserted -> {:ok, put_metadata(record, nil)}
-        :unchanged -> {:ok, put_unchanged(record)}
-        {:previous, previous} -> {:ok, put_metadata(record, previous)}
+        :inserted -> {:ok, put_metadata(record, nil, keep: keep)}
+        :unchanged -> {:ok, put_unchanged(record, keep: keep)}
+        {:previous, previous} -> {:ok, put_metadata(record, previous, keep: keep)}
       end
     else
       {:ok, record}
