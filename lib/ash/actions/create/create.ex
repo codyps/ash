@@ -15,6 +15,7 @@ defmodule Ash.Actions.Create do
           | {:error, term}
   def run(domain, changeset, action, opts) do
     is_upsert? = changeset.context[:private][:upsert?]
+    opts = Helpers.put_return_previous_context(opts)
 
     create_atomics_unsupported? =
       changeset.create_atomics != [] &&
@@ -27,6 +28,14 @@ defmodule Ash.Actions.Create do
           else: true
 
     cond do
+      opts[:return_previous?] &&
+          !Ash.DataLayer.data_layer_can?(changeset.resource, :return_previous) ->
+        {:error,
+         Ash.Error.to_error_class(
+           Ash.Error.Invalid.ReturnPreviousNotSupported.exception(resource: changeset.resource),
+           changeset: changeset
+         )}
+
       create_atomics_unsupported? ->
         {:error,
          Ash.Error.Invalid.AtomicsNotSupported.exception(

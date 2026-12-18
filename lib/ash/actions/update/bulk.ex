@@ -18,7 +18,12 @@ defmodule Ash.Actions.Update.Bulk do
   end
 
   def run(domain, %Ash.Query{} = query, action, input, opts, not_atomic_reason) do
-    opts = Ash.Actions.Helpers.apply_scope_to_opts(opts)
+    opts =
+      opts
+      |> Ash.Actions.Helpers.apply_scope_to_opts()
+      |> Ash.Actions.Helpers.put_return_previous_context()
+
+    Ash.Actions.Helpers.check_return_previous_support!(query.resource, opts)
     action_name = if is_atom(action), do: action, else: action.name
 
     span_type =
@@ -500,8 +505,16 @@ defmodule Ash.Actions.Update.Bulk do
   end
 
   def run(domain, stream, action, input, opts, not_atomic_reason) do
-    opts = Ash.Actions.Helpers.apply_scope_to_opts(opts)
+    opts =
+      opts
+      |> Ash.Actions.Helpers.apply_scope_to_opts()
+      |> Ash.Actions.Helpers.put_return_previous_context()
+
     resource = opts[:resource]
+
+    if resource do
+      Ash.Actions.Helpers.check_return_previous_support!(resource, opts)
+    end
 
     opts =
       opts
@@ -3065,6 +3078,7 @@ defmodule Ash.Actions.Update.Bulk do
                     else
                       result =
                         changeset.data
+                        |> Ash.Actions.Helpers.put_unchanged_write_metadata(changeset)
                         |> Ash.Resource.put_metadata(
                           metadata_key,
                           changeset.context[context_key].index

@@ -90,6 +90,7 @@ defmodule Ash.DataLayer.Mnesia do
   def can?(_, :bulk_create), do: true
   def can?(_, :composite_primary_key), do: true
   def can?(_, :upsert), do: true
+  def can?(_, :return_previous), do: true
   def can?(_, :changeset_filter), do: true
   def can?(_, :create), do: true
   def can?(_, :read), do: true
@@ -636,27 +637,30 @@ defmodule Ash.DataLayer.Mnesia do
     result =
       Mnesia.transaction(fn ->
         with {:ok, record} <- Ash.Changeset.apply_attributes(%{changeset | action_type: :update}),
-             {:ok, record} <-
+             {:ok, record, previous} <-
                do_update(
                  Ash.DataLayer.Mnesia.Info.table(resource),
                  {pkey, record},
                  resource,
                  changeset
                ),
-             {:ok, record} <- Ash.DataLayer.Ets.cast_record(record, resource) do
+             {:ok, record} <- Ash.DataLayer.Ets.cast_record(record, resource),
+             {:ok, previous} <- cast_previous(previous, resource, changeset) do
           new_pkey = pkey_list(resource, record)
 
           if new_pkey != pkey do
             case destroy(resource, changeset) do
               :ok ->
                 {:ok,
-                 %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}}}
+                 %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}},
+                 previous}
 
               {:error, error} ->
                 {:error, error}
             end
           else
-            {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}}}
+            {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}},
+             previous}
           end
         else
           {:error, error} ->
@@ -668,8 +672,8 @@ defmodule Ash.DataLayer.Mnesia do
       {:atomic, {:error, error}} ->
         {:error, error}
 
-      {:atomic, {:ok, result}} ->
-        {:ok, result}
+      {:atomic, {:ok, result, previous}} ->
+        Ash.DataLayer.PreviousValues.maybe_put({:ok, result}, changeset, {:previous, previous})
 
       {:aborted, {reason, stacktrace}} when is_exception(reason) ->
         {:error, Ash.Error.to_ash_error(reason, stacktrace)}
@@ -708,16 +712,26 @@ defmodule Ash.DataLayer.Mnesia do
           [] ->
             {:error, "Record not found matching: #{inspect(pkey)}"}
 
-          [{_, _, record}] = stored ->
+          [{_, _, previous}] = stored ->
             with :ok <- check_changeset_filter(stored, resource, changeset) do
-              Mnesia.write({table, pkey, Map.merge(record, casted)})
+              Mnesia.write({table, pkey, Map.merge(previous, casted)})
               [{_, _, record}] = Mnesia.read({table, pkey})
-              {:ok, record}
+              {:ok, record, previous}
             end
         end
 
       {:error, error} ->
         {:error, error}
+    end
+  end
+
+  # The stored record an update replaced, read in the same transaction, when its previous values
+  # were asked for (see `Ash.DataLayer.PreviousValues`).
+  defp cast_previous(previous, resource, changeset) do
+    if Ash.DataLayer.PreviousValues.requested?(changeset) do
+      Ash.DataLayer.Ets.cast_record(previous, resource)
+    else
+      {:ok, nil}
     end
   end
 
@@ -769,6 +783,7 @@ defmodule Ash.DataLayer.Mnesia do
           resource
           |> create(changeset, from_bulk_create?: from_bulk_create?)
           |> set_upsert_action(:create)
+          |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :inserted)
 
         {:ok, [result]} ->
           with {:ok, conflicting_upsert_values} <- Ash.Changeset.apply_attributes(changeset),
@@ -794,7 +809,9 @@ defmodule Ash.DataLayer.Mnesia do
             |> set_upsert_action(:update)
           else
             {:ok, []} ->
-              Ash.DataLayer.Ets.skipped_upsert(resource, changeset, result)
+              resource
+              |> Ash.DataLayer.Ets.skipped_upsert(changeset, result)
+              |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :unchanged)
 
             {:error, reason} ->
               {:error, reason}

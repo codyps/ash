@@ -279,6 +279,47 @@ Post
 > ```
 
 
+#### Only touching `updated_at` when something changes
+
+An upsert that takes its update branch writes its `upsert_fields`, and also applies update defaults such as `updated_at`, even if every incoming value equals the stored one. To leave the record, and so `updated_at`, untouched in that case, skip the upsert with an `upsert_condition` that compares each upserted field to its incoming value:
+
+```elixir
+create :upsert_post do
+  accept [:title, :contents, :score]
+  upsert? true
+  upsert_identity :unique_title
+  upsert_fields [:contents, :score]
+
+  upsert_condition expr(
+    is_distinct_from(contents, upsert_conflict(:contents)) or
+      is_distinct_from(score, upsert_conflict(:score))
+  )
+end
+```
+
+Use `is_distinct_from/2` rather than `!=` here: it treats two `nil`s as equal and a `nil` against a value as different, where `!=` returns `nil` (and so skips the upsert) whenever either side is `nil`. Pass `return_skipped_upsert?: true` to get the unchanged record back instead of an error.
+
+Updates don't need this: an update only applies update defaults like `updated_at` when one of the values it writes differs from the stored one.
+
+### Previous values and change detection
+
+Pass `return_previous?: true` to learn, for each record an upsert returns, what it held before and whether the upsert changed it:
+
+```elixir
+post = Ash.create!(changeset, upsert?: true, upsert_fields: [:contents], return_previous?: true)
+
+Ash.Resource.get_metadata(post, :changed?)
+# => true
+Ash.Resource.get_metadata(post, :changed_attributes)
+# => [:contents]
+Ash.Resource.get_metadata(post, :previous_record)
+# => the record as it was before the upsert, or nil if it was inserted
+```
+
+Attributes with an `update_default`, like `updated_at`, are not compared, so an upsert that only touched `updated_at` reports `changed?: false`. A skipped upsert reports itself as its own previous record, with `changed?: false`. The same option works for `Ash.bulk_create/4` with `upsert?: true` and for updates. See `Ash.DataLayer.PreviousValues` for the details.
+
+The data layer must support it: `Ash.DataLayer.data_layer_can?(resource, :return_previous)`. The ETS and Mnesia data layers do (except for temporal resources), and AshPostgres does on PostgreSQL 18+. Otherwise, the action fails with `Ash.Error.Invalid.ReturnPreviousNotSupported` before anything is written.
+
 ### Atomic Updates and Atomic Sets
 
 Upserts support both `atomic_update/3` and `atomic_set/3`. The key difference is when each applies:

@@ -7,6 +7,46 @@ defmodule Ash.Actions.Helpers do
   require Logger
   require Ash.Tracer
 
+  @doc false
+  # `return_previous?: true` asks the data layer to report each written record's previous
+  # values. It travels in the private context, as `return_previous?`, which reaches every
+  # changeset a create, update or bulk action builds, including the atomic ones.
+  def put_return_previous_context(opts) do
+    if opts[:return_previous?] do
+      Keyword.update(
+        opts,
+        :context,
+        %{private: %{return_previous?: true}},
+        &Ash.Helpers.deep_merge_maps(&1 || %{}, %{private: %{return_previous?: true}})
+      )
+    else
+      opts
+    end
+  end
+
+  @doc false
+  # Raises unless the resource's data layer can report previous values, if they were asked for.
+  def check_return_previous_support!(resource, opts) do
+    if opts[:return_previous?] && !Ash.DataLayer.data_layer_can?(resource, :return_previous) do
+      raise Ash.Error.to_error_class(
+              Ash.Error.Invalid.ReturnPreviousNotSupported.exception(resource: resource)
+            )
+    end
+
+    :ok
+  end
+
+  @doc false
+  # Nothing was written for this changeset. When the write's previous values were asked for
+  # (`return_previous?`), the record is its own previous record, and nothing changed.
+  def put_unchanged_write_metadata(record, changeset) do
+    if Ash.DataLayer.PreviousValues.requested?(changeset) do
+      Ash.DataLayer.PreviousValues.put_unchanged(record)
+    else
+      record
+    end
+  end
+
   # Keep instrumentation at authorization boundaries, rather than inside policy
   # solving, which may recursively evaluate many resources and relationship paths.
   def authorization_span(subject, operation, opts, callback) do

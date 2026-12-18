@@ -539,6 +539,8 @@ defmodule Ash.DataLayer.Ets do
   def can?(_, :expression_calculation_sort), do: true
   def can?(_, :multitenancy), do: true
   def can?(_, :upsert), do: true
+  # A temporal write can split or supersede versions, which has no single previous record.
+  def can?(resource, :return_previous), do: !Ash.Resource.Info.temporal?(resource)
   def can?(_, :calculate), do: true
   def can?(_, :aggregate_filter), do: true
   def can?(_, :aggregate_sort), do: true
@@ -2426,6 +2428,7 @@ defmodule Ash.DataLayer.Ets do
           resource
           |> create(changeset, from_bulk_create?)
           |> set_upsert_action(:create)
+          |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :inserted)
 
         {:ok, [result]} ->
           with {:ok, conflicting_upsert_values} <- Ash.Changeset.apply_attributes(changeset),
@@ -2450,7 +2453,9 @@ defmodule Ash.DataLayer.Ets do
             |> set_upsert_action(:update)
           else
             {:ok, []} ->
-              skipped_upsert(resource, changeset, result)
+              resource
+              |> skipped_upsert(changeset, result)
+              |> Ash.DataLayer.PreviousValues.maybe_put(changeset, :unchanged)
 
             {:error, reason} ->
               {:error, reason}
@@ -3523,23 +3528,28 @@ defmodule Ash.DataLayer.Ets do
            {:ok, table} <- written_table(resource, changeset.tenant, false),
            pkey = pkey || holding_key(table, resource, changeset.data, supersede, range?),
            _ <- if(!from_bulk?, do: log_update(resource, pkey, changeset)),
+           {:ok, previous} <- previous_record(table, pkey, resource, changeset),
            {:ok, record} <- do_update(table, pkey, changeset, resource, supersede),
            {:ok, record} <- cast_record(record, resource),
            record <- retain_fields(record, changeset) do
         new_pkey = pkey_map(resource, record)
 
         # A supersession has already retired the old key, so it must not be destroyed.
-        if is_nil(supersede) && new_pkey != pkey do
-          case destroy(resource, changeset) do
-            :ok ->
-              {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}}}
+        result =
+          if is_nil(supersede) && new_pkey != pkey do
+            case destroy(resource, changeset) do
+              :ok ->
+                {:ok,
+                 %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}}}
 
-            {:error, error} ->
-              {:error, error}
+              {:error, error} ->
+                {:error, error}
+            end
+          else
+            {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}}}
           end
-        else
-          {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}}}
-        end
+
+        Ash.DataLayer.PreviousValues.maybe_put(result, changeset, {:previous, previous})
       else
         # Nothing has ever been written for this tenant, so the record cannot exist.
         :no_table ->
@@ -3553,6 +3563,20 @@ defmodule Ash.DataLayer.Ets do
           {:error, error}
       end
     end)
+  end
+
+  # The stored record an update is about to replace, when its previous values were asked for
+  # (see `Ash.DataLayer.PreviousValues`). It is read under the record's lock, so it is what the
+  # update writes over.
+  defp previous_record(table, pkey, resource, changeset) do
+    if Ash.DataLayer.PreviousValues.requested?(changeset) do
+      case get_object(table, pkey) do
+        {:ok, {_key, record}} when is_map(record) -> cast_record(record, resource)
+        _ -> {:ok, nil}
+      end
+    else
+      {:ok, nil}
+    end
   end
 
   # `nil` writes in place: no period, or a period with no now to supersede at.

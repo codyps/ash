@@ -134,6 +134,7 @@ defmodule Ash.DataLayer do
           | :composite_primary_key
           | :through_relationship
           | :bulk_upsert_return_skipped
+          | :return_previous
 
   @type lateral_join_link ::
           {Ash.Resource.t(), atom, atom, Ash.Resource.Relationships.relationship()}

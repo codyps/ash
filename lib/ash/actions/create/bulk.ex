@@ -10,7 +10,12 @@ defmodule Ash.Actions.Create.Bulk do
   @spec run(Ash.Domain.t(), Ash.Resource.t(), atom(), Enumerable.t(map), Keyword.t()) ::
           Ash.BulkResult.t()
   def run(domain, resource, action_name, inputs, opts) do
-    opts = Ash.Actions.Helpers.apply_scope_to_opts(opts)
+    opts =
+      opts
+      |> Ash.Actions.Helpers.apply_scope_to_opts()
+      |> Ash.Actions.Helpers.put_return_previous_context()
+
+    Ash.Actions.Helpers.check_return_previous_support!(resource, opts)
     action = Ash.Resource.Info.action(resource, action_name)
 
     opts =

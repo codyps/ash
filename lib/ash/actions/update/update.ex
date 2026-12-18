@@ -33,6 +33,21 @@ defmodule Ash.Actions.Update do
   end
 
   def run(domain, changeset, action, opts) do
+    opts = Helpers.put_return_previous_context(opts)
+
+    if opts[:return_previous?] &&
+         !Ash.DataLayer.data_layer_can?(changeset.resource, :return_previous) do
+      {:error,
+       Ash.Error.to_error_class(
+         Ash.Error.Invalid.ReturnPreviousNotSupported.exception(resource: changeset.resource),
+         changeset: changeset
+       )}
+    else
+      run_supported(domain, changeset, action, opts)
+    end
+  end
+
+  defp run_supported(domain, changeset, action, opts) do
     if changeset.atomics != [] &&
          !Ash.DataLayer.data_layer_can?(changeset.resource, {:atomic, :update}) do
       {:error,
@@ -419,6 +434,11 @@ defmodule Ash.Actions.Update do
     end
   end
 
+  defp put_unchanged_metadata({:ok, record}, changeset),
+    do: {:ok, Helpers.put_unchanged_write_metadata(record, changeset)}
+
+  defp put_unchanged_metadata(other, _changeset), do: other
+
   defp add_tenant({:ok, data}, changeset) do
     metadata =
       data.__metadata__
@@ -600,7 +620,21 @@ defmodule Ash.Actions.Update do
                             |> Ash.DataLayer.update(changeset)
                             |> case do
                               {:ok, data} ->
-                                {:ok, %{data | __metadata__: changeset.data.__metadata__}}
+                                # Keep what the data layer reports about the write itself,
+                                # such as the record's previous values.
+                                {:ok,
+                                 %{
+                                   data
+                                   | __metadata__:
+                                       Map.merge(
+                                         changeset.data.__metadata__,
+                                         Map.take(data.__metadata__, [
+                                           :previous_record,
+                                           :changed_attributes,
+                                           :changed?
+                                         ])
+                                       )
+                                 }}
 
                               {:error, :no_rollback, error} ->
                                 {:error, :no_rollback, error}
@@ -671,6 +705,7 @@ defmodule Ash.Actions.Update do
                           end
 
                         result
+                        |> put_unchanged_metadata(changeset)
                         |> Helpers.rollback_if_in_transaction(
                           changeset.resource,
                           changeset

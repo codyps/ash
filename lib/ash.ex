@@ -389,6 +389,16 @@ defmodule Ash do
     ]
   ]
 
+  @return_previous_opt [
+    return_previous?: [
+      type: :boolean,
+      default: false,
+      doc: """
+      Whether to report, on each returned record, its values from before the write and whether the write changed it, as `:previous_record`, `:changed_attributes` and `:changed?` metadata. Applies to updates and upserts. Requires a data layer that supports it (`Ash.DataLayer.data_layer_can?(resource, :return_previous)`). See `Ash.DataLayer.PreviousValues`.
+      """
+    ]
+  ]
+
   @create_opts_schema [
                         upsert?: [
                           type: :boolean,
@@ -431,6 +441,7 @@ defmodule Ash do
                             "Whether or not to apply update defaults (like `updated_at` timestamps) on upsert. Only relevant when `upsert?: true` is set. Set to `false` to skip touching update_default fields when an upsert results in an update."
                         ]
                       ]
+                      |> Keyword.merge(@return_previous_opt)
                       |> Spark.Options.merge(@global_opts, "Global Options")
                       |> Spark.Options.merge(
                         @shared_created_update_and_destroy_opts_schema,
@@ -630,6 +641,7 @@ defmodule Ash do
                                  "A function that takes and returns a changeset, applied to each changeset after it is built but before validation. Used internally by managed relationships to set foreign keys and context."
                              ]
                            ]
+                           |> Keyword.merge(@return_previous_opt)
                            |> Spark.Options.merge(
                              Keyword.delete(@global_opts, :action),
                              "Global options"
@@ -768,6 +780,7 @@ defmodule Ash do
                                  "A function that takes and returns a changeset, applied to each changeset after it is built but before validation. Used internally by managed relationships to set foreign keys and context."
                              ]
                            ]
+                           |> Keyword.merge(@return_previous_opt)
                            |> Spark.Options.merge(
                              Keyword.delete(@global_opts, :action),
                              "Global options"
@@ -797,6 +810,7 @@ defmodule Ash do
                             "If true the action will be done atomically if it can (and is configured to do so), ignoring the in memory transformations and validations. You should not generally need to disable this."
                         ]
                       ]
+                      |> Keyword.merge(@return_previous_opt)
                       |> Spark.Options.merge(@global_opts, "Global Options")
                       |> Spark.Options.merge(
                         @shared_created_update_and_destroy_opts_schema,

@@ -185,6 +185,28 @@ def atomic(_changeset, opts, context) do
 end
 ```
 
+## Previous values and change detection
+
+Pass `return_previous?: true` to learn, for each record an update returns, what it held before the update and whether the update changed it:
+
+```elixir
+ticket =
+  ticket
+  |> Ash.Changeset.for_update(:close, %{reason: "duplicate"})
+  |> Ash.update!(return_previous?: true)
+
+Ash.Resource.get_metadata(ticket, :changed?)
+# => true
+Ash.Resource.get_metadata(ticket, :changed_attributes)
+# => [:status, :reason]
+Ash.Resource.get_metadata(ticket, :previous_record).status
+# => :open
+```
+
+The previous record is what the data layer replaced, which may differ from the record you passed in if it was changed concurrently. Attributes with an `update_default`, like `updated_at`, are not compared. This works for single updates and for `Ash.bulk_update/4` with any strategy (with `return_records?: true`), as long as the data layer supports it (see `Ash.DataLayer.PreviousValues`).
+
+An update only applies update defaults such as `updated_at` when one of the values it writes differs from the stored one, so an update that writes the same values leaves `updated_at` alone, and reports `changed?: false`.
+
 ## Bulk updates
 
 There are three strategies for bulk updating data. They are, in order of preference: `:atomic`, `:atomic_batches`, and `:stream`. When calling `Ash.bulk_update/4`, you can provide a strategy or strategies that can be used, and Ash will choose the best one available. The implementation of the update action and the capabilities of the data layer determine what strategies can be used.
