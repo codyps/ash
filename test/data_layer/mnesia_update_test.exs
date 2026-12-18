@@ -50,8 +50,42 @@ defmodule Ash.Test.DataLayer.MnesiaUpdateTest do
     end
   end
 
+  defmodule Page do
+    @moduledoc false
+    use Ash.Resource, domain: Domain, data_layer: Ash.DataLayer.Mnesia
+
+    mnesia do
+      table :mnesia_update_pages
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, create: :*]
+
+      create :upsert_slug do
+        upsert? true
+        upsert_identity :unique_live_slug
+        upsert_fields [:score]
+      end
+    end
+
+    identities do
+      identity :unique_live_slug, [:slug],
+        pre_check_with: Ash.Test.Domain,
+        nils_distinct?: false,
+        where: Ash.Expr.expr(live == true)
+    end
+
+    attributes do
+      uuid_primary_key :id, writable?: true
+      attribute :slug, :string, public?: true
+      attribute :live, :boolean, public?: true, default: false
+      attribute :score, :integer, public?: true
+    end
+  end
+
   setup do
-    capture_log(fn -> Ash.DataLayer.Mnesia.start(Domain, [Post]) end)
+    capture_log(fn -> Ash.DataLayer.Mnesia.start(Domain, [Post, Page]) end)
 
     on_exit(fn ->
       capture_log(fn ->
@@ -201,6 +235,59 @@ defmodule Ash.Test.DataLayer.MnesiaUpdateTest do
                )
 
       assert [%{title: "taken"}] = Ash.read!(Post)
+    end
+  end
+
+  describe "upserts use the identity" do
+    defp upsert(resource, action, inputs, :single) do
+      for input <- inputs do
+        resource
+        |> Ash.Changeset.for_create(action, Map.put(input, :id, Ash.UUID.generate()))
+        |> Ash.create!()
+      end
+    end
+
+    defp upsert(resource, action, inputs, :bulk) do
+      inputs = Enum.map(inputs, &Map.put(&1, :id, Ash.UUID.generate()))
+
+      assert %Ash.BulkResult{status: :success} =
+               Ash.bulk_create(inputs, resource, action, return_errors?: true)
+    end
+
+    defp create_page!(attrs), do: Ash.create!(Page, attrs)
+
+    for mode <- [:single, :bulk] do
+      test "#{mode}: nil values are distinct by default" do
+        create!(%{title: nil, score: 0})
+        upsert(Post, :upsert_title, [%{title: nil, score: 0}], unquote(mode))
+
+        assert [%{score: 0}, %{score: 0}] = Ash.read!(Post)
+      end
+
+      test "#{mode}: nil values conflict when nils_distinct? is false" do
+        create_page!(%{slug: nil, live: true, score: 0})
+        upsert(Page, :upsert_slug, [%{slug: nil, live: true, score: 5}], unquote(mode))
+
+        assert [%{slug: nil, score: 5}] = Ash.read!(Page)
+      end
+
+      test "#{mode}: only records matching the identity's where conflict" do
+        create_page!(%{slug: "a", score: 0})
+        live = create_page!(%{slug: "b", live: true, score: 0})
+
+        upsert(
+          Page,
+          :upsert_slug,
+          [%{slug: "a", live: true, score: 5}, %{slug: "b", live: true, score: 5}],
+          unquote(mode)
+        )
+
+        pages = Ash.read!(Page)
+        assert length(pages) == 3
+        assert %{score: 0} = Enum.find(pages, &(&1.slug == "a" and not &1.live))
+        assert %{score: 5} = Enum.find(pages, &(&1.slug == "a" and &1.live))
+        assert %{score: 5} = Ash.get!(Page, live.id)
+      end
     end
   end
 

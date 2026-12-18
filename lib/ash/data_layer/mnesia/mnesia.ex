@@ -441,7 +441,7 @@ defmodule Ash.DataLayer.Mnesia do
           })
       })
 
-    do_upsert_locked(resource, changeset, options.upsert_keys, nil, true)
+    do_upsert_locked(resource, changeset, options.upsert_keys, options[:identity], true)
   end
 
   defp bulk_create_one(resource, changeset, _options) do
@@ -751,7 +751,8 @@ defmodule Ash.DataLayer.Mnesia do
   defp do_upsert_locked(resource, changeset, keys, identity, from_bulk_create?) do
     keys = keys || Ash.Resource.Info.primary_key(resource)
 
-    if (is_nil(identity) || !identity.nils_distinct?) &&
+    # A nil key conflicts with nothing unless the identity says nils aren't distinct.
+    if (is_nil(identity) || identity.nils_distinct?) &&
          Enum.any?(keys, &is_nil(Ash.Changeset.get_attribute(changeset, &1))) do
       create(resource, changeset, from_bulk_create?: from_bulk_create?)
     else
