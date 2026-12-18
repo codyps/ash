@@ -365,38 +365,28 @@ defmodule Ash.DataLayer.Mnesia do
   @doc """
   Bulk create records in the database.
 
-  This function is used to create multiple records in a single transaction.
+  Each call writes one batch in one Mnesia transaction: if any record in the batch fails,
+  none of the batch is written. This holds even when the action runs with
+  `transaction: false`, which only turns off Ash's own transaction around the batch.
 
-  If you are NOT setting the `upsert? = true` option, this will be optimized by
-  creating a single transaction and bulk creating all of the entries. The way
-  :mnesia.write works, will effectively do an upsert, but you cannot control
-  which fields are updated and the only identity you are matching on is the
-  primary key.
-
-  If you are using an `upsert?` it will be unoptimized and will load all records
-  into memory before performing the upsert operation.
+  An upsert holds a write lock on the whole table for the batch. Upserting on an identity
+  other than the primary key scans the table for each record.
   """
   @impl true
   def bulk_create(resource, stream, options) do
     stream = Enum.to_list(stream)
     log_bulk_create(resource, stream, options)
 
-    if options[:upsert?] do
-      # This uses a lot of the ETS datalayer as a reference point. It is
-      # recommended to NOT use this and instead upsert on the pkey which should
-      # use the optimized approach in the `else` logic.
+    table = Ash.DataLayer.Mnesia.Info.table(resource)
+
+    # Each call is one batch, written in one transaction: if a record fails, none of the
+    # batch is written, as with a single INSERT statement in a SQL data layer.
+    Mnesia.transaction(fn ->
+      if options[:upsert?], do: Mnesia.lock({:table, table}, :write)
+
       stream
       |> Enum.reduce_while({:ok, []}, fn changeset, {:ok, results} ->
-        changeset =
-          Ash.Changeset.set_context(changeset, %{
-            private:
-              Map.merge(changeset.context[:private] || %{}, %{
-                upsert_fields: options[:upsert_fields] || [],
-                touch_update_defaults?: Map.get(options, :touch_update_defaults?, true)
-              })
-          })
-
-        case do_upsert(resource, changeset, options.upsert_keys, nil, true) do
+        case bulk_create_one(resource, changeset, options) do
           {:ok, result} ->
             result =
               if options[:return_records?] do
@@ -416,57 +406,46 @@ defmodule Ash.DataLayer.Mnesia do
         end
       end)
       |> case do
-        {:ok, results} ->
-          if options[:return_records?] do
-            {:ok, Enum.reverse(results)}
-          else
-            :ok
-          end
-
-        {:error, error} ->
-          {:error, error}
+        {:ok, results} -> results
+        {:error, error} -> Mnesia.abort({:bulk_create_error, error})
       end
-    else
-      do_bulk_write(resource, stream, options)
-      |> case do
-        {:atomic, {:ok, results}} ->
-          if options[:return_records?] do
-            {:ok, Enum.reverse(results)}
-          else
-            :ok
-          end
+    end)
+    |> case do
+      {:atomic, results} ->
+        if options[:return_records?] do
+          {:ok, Enum.reverse(results)}
+        else
+          :ok
+        end
 
-        {:aborted, {:error, error}} ->
-          {:error, error}
-      end
+      {:aborted, {:bulk_create_error, error}} ->
+        {:error, error}
+
+      {:aborted, {reason, stacktrace}} when is_exception(reason) ->
+        {:error, Ash.Error.to_ash_error(reason, stacktrace)}
+
+      {:aborted, reason} ->
+        {:error, reason}
     end
   end
 
-  # Does a bulk write using a single transaction
-  defp do_bulk_write(resource, stream, options) do
-    Mnesia.transaction(fn ->
-      Enum.reduce_while(stream, {:ok, []}, fn changeset, {:ok, results} ->
-        # Sending in `false` prevents a transaction for every write
-        case create(resource, changeset, with_transaction: false, from_bulk_create?: true) do
-          {:ok, result} ->
-            result =
-              if options[:return_records?] do
-                Ash.Resource.put_metadata(
-                  result,
-                  :bulk_create_index,
-                  changeset.context.bulk_create.index
-                )
-              else
-                result
-              end
+  # This uses a lot of the ETS data layer as a reference point. Upserting on the primary key
+  # is cheaper than on another identity, which has to scan the table for the conflicting record.
+  defp bulk_create_one(resource, changeset, %{upsert?: true} = options) do
+    changeset =
+      Ash.Changeset.set_context(changeset, %{
+        private:
+          Map.merge(changeset.context[:private] || %{}, %{
+            upsert_fields: options[:upsert_fields] || [],
+            touch_update_defaults?: Map.get(options, :touch_update_defaults?, true)
+          })
+      })
 
-            {:cont, {:ok, [result | results]}}
+    do_upsert_locked(resource, changeset, options.upsert_keys, nil, true)
+  end
 
-          {:error, error} ->
-            {:halt, {:error, error}}
-        end
-      end)
-    end)
+  defp bulk_create_one(resource, changeset, _options) do
+    create(resource, changeset, with_transaction: false, from_bulk_create?: true)
   end
 
   @doc false

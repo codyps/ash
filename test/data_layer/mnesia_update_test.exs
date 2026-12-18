@@ -173,6 +173,37 @@ defmodule Ash.Test.DataLayer.MnesiaUpdateTest do
     assert [%{score: 19}] = Ash.read!(Post)
   end
 
+  describe "a bulk create batch that fails part-way" do
+    setup do
+      taken = create!(%{title: "taken", score: 0})
+      # The last input reuses an id that's already stored, which fails in the data layer.
+      inputs = [
+        %{id: Ash.UUID.generate(), title: "a", score: 0},
+        %{id: Ash.UUID.generate(), title: "b", score: 0},
+        %{id: taken.id, title: "c", score: 0}
+      ]
+
+      %{inputs: inputs}
+    end
+
+    test "writes none of the batch", %{inputs: inputs} do
+      assert %Ash.BulkResult{status: :error} =
+               Ash.bulk_create(inputs, Post, :create, transaction: false, return_errors?: true)
+
+      assert [%{title: "taken"}] = Ash.read!(Post)
+    end
+
+    test "writes none of the batch when upserting", %{inputs: inputs} do
+      assert %Ash.BulkResult{status: :error} =
+               Ash.bulk_create(inputs, Post, :upsert_title,
+                 transaction: false,
+                 return_errors?: true
+               )
+
+      assert [%{title: "taken"}] = Ash.read!(Post)
+    end
+  end
+
   test "an update can change the primary key" do
     post = create!(%{title: "a", score: 1})
     new_id = Ash.UUID.generate()
