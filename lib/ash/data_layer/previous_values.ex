@@ -12,13 +12,14 @@ defmodule Ash.DataLayer.PreviousValues do
 
     * `:previous_record` - the record as it was immediately before the write, or `nil` if the
       write inserted it.
-    * `:changed_attributes` - the attributes whose value differs from the previous record. For
-      an inserted record, every compared attribute.
+    * `:changed_attributes` - the attributes whose value differs from the previous record, in
+      the order the resource declares them. For an inserted record, every compared attribute.
     * `:changed?` - whether `:changed_attributes` is non-empty.
 
-  Values are compared with the attribute type's own equality (`Ash.Type.equal?/3`). Attributes
-  with an `update_default` (like `updated_at`) are never compared: otherwise every update would
-  count as a change.
+  Values are compared with the attribute type's own equality (`Ash.Type.equal?/3`). Every
+  attribute counts, including those with an `update_default` such as `updated_at`: the metadata
+  describes what the write did to the stored record. To ask whether particular attributes
+  changed, use `Ash.Resource.changed?/2`.
 
   Field policies apply to this metadata as they apply to the returned record: an attribute the
   actor can't read is an `%Ash.ForbiddenField{}` in `:previous_record` too, and is left out of
@@ -33,28 +34,20 @@ defmodule Ash.DataLayer.PreviousValues do
 
   def requested?(_), do: false
 
-  @doc "The attributes left out of the comparison: those with an `update_default`."
-  @spec ignored_attributes(Ash.Resource.t()) :: [atom]
-  def ignored_attributes(resource) do
-    resource
-    |> Ash.Resource.Info.attributes()
-    |> Enum.reject(&is_nil(&1.update_default))
-    |> Enum.map(& &1.name)
-  end
-
   @doc """
   Puts the previous-values metadata on `record`.
 
   `previous` is the record before the write, or `nil` if the write inserted it. `fields` are the
   attributes both records hold, and defaults to all of the resource's attributes.
   """
-  @spec put_metadata(Ash.Resource.record(), Ash.Resource.record() | nil, [atom] | nil) ::
-          Ash.Resource.record()
+  @spec put_metadata(Ash.Resource.Record.t(), Ash.Resource.Record.t() | nil, [atom] | nil) ::
+          Ash.Resource.Record.t()
   def put_metadata(%resource{} = record, previous, fields \\ nil) do
+    # In the order the resource declares its attributes, whatever order `fields` is in.
     compared =
-      (fields || Enum.map(Ash.Resource.Info.attributes(resource), & &1.name))
-      |> Enum.filter(&Ash.Resource.Info.attribute(resource, &1))
-      |> Kernel.--(ignored_attributes(resource))
+      for %{name: name} <- Ash.Resource.Info.attributes(resource),
+          is_nil(fields) or name in fields,
+          do: name
 
     changed =
       case previous do
@@ -85,7 +78,7 @@ defmodule Ash.DataLayer.PreviousValues do
   Puts the previous-values metadata on a record the write left as it was, such as an upsert
   skipped by its condition: it is its own previous record, and nothing changed.
   """
-  @spec put_unchanged(Ash.Resource.record()) :: Ash.Resource.record()
+  @spec put_unchanged(Ash.Resource.Record.t()) :: Ash.Resource.Record.t()
   def put_unchanged(record) do
     record
     |> Ash.Resource.put_metadata(:previous_record, %{record | __metadata__: %{}})
@@ -100,7 +93,7 @@ defmodule Ash.DataLayer.PreviousValues do
   `:previous_record` too, and is removed from `:changed_attributes`. `:changed?` is kept as it
   is. Records without previous-values metadata are returned as they are.
   """
-  @spec restrict_to_visible(Ash.Resource.record()) :: Ash.Resource.record()
+  @spec restrict_to_visible(Ash.Resource.Record.t()) :: Ash.Resource.Record.t()
   def restrict_to_visible(%_{__metadata__: %{changed_attributes: changed} = metadata} = record)
       when is_list(changed) do
     forbidden =

@@ -788,6 +788,52 @@ defmodule Ash.Resource do
   end
 
   @doc """
+  Returns whether the write that returned `record` changed it, as reported by
+  `return_previous?: true`.
+
+  Returns `nil` when `record` has no previous-values metadata, such as a record that was read,
+  or written without `return_previous?: true`. Otherwise it is based on the record's
+  `:changed_attributes` metadata. See `Ash.DataLayer.PreviousValues`.
+
+  ## Options
+
+  - `only`: only these attributes count as a change.
+  - `except`: these attributes don't count as a change, for example `except: [:updated_at]`.
+
+  Attributes hidden from the actor by field policies are not in `:changed_attributes`, so they
+  never count here. Without options, the result is the `:changed?` metadata, which counts them.
+
+  ## Examples
+
+      post = Ash.update!(post, %{title: "new"}, return_previous?: true)
+
+      Ash.Resource.changed?(post)
+      # => true
+      Ash.Resource.changed?(post, only: [:title])
+      # => true
+      Ash.Resource.changed?(post, except: [:title, :updated_at])
+      # => false
+  """
+  @spec changed?(Ash.Resource.Record.t(), only: [atom], except: [atom]) :: boolean | nil
+  def changed?(record, opts \\ []) do
+    if Keyword.has_key?(opts, :only) and Keyword.has_key?(opts, :except) do
+      raise ArgumentError, "`Ash.Resource.changed?/2` accepts `only` or `except`, not both"
+    end
+
+    case get_metadata(record, :changed_attributes) do
+      changed when is_list(changed) ->
+        cond do
+          only = opts[:only] -> Enum.any?(changed, &(&1 in only))
+          except = opts[:except] -> Enum.any?(changed, &(&1 not in except))
+          true -> get_metadata(record, :changed?) == true
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc """
   Returns true if the given field has been selected on a record
 
   ## Options

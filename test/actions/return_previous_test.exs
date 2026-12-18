@@ -37,10 +37,8 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
   def upsert_insert(resource) do
     post = upsert!(resource, %{id: Ash.UUID.generate(), title: "a", score: 1})
 
-    assert {true, changed, nil} = meta(post)
-    assert :title in changed
-    assert :score in changed
-    refute :updated_at in changed
+    # An insert changes every attribute.
+    assert {true, [:id, :title, :score, :inserted_at, :updated_at], nil} = meta(post)
   end
 
   def upsert_update(resource) do
@@ -49,7 +47,7 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
 
     updated = upsert!(resource, %{id: post.id, title: "a", score: 2})
 
-    assert {true, [:score], previous} = meta(updated)
+    assert {true, [:score, :updated_at], previous} = meta(updated)
     assert previous.score == 1
     assert previous.title == "a"
     assert Ash.Resource.get_metadata(previous, :previous_record) == nil
@@ -64,7 +62,11 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
     # A plain upsert writes `updated_at` even though nothing else changed, but that is not
     # counted as a change.
     assert DateTime.after?(updated.updated_at, post.updated_at)
-    assert {false, [], %{score: 1}} = meta(updated)
+    # The row was rewritten, so `updated_at` changed, but nothing else did.
+    assert {true, [:updated_at], %{score: 1}} = meta(updated)
+    assert Ash.Resource.changed?(updated)
+    refute Ash.Resource.changed?(updated, except: [:updated_at])
+    refute Ash.Resource.changed?(updated, only: [:title, :score])
   end
 
   def update(resource) do
@@ -75,7 +77,10 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
       |> Ash.Changeset.for_update(:update, %{title: "b"})
       |> Ash.update!(return_previous?: true)
 
-    assert {true, [:title], %{title: "a", score: 1}} = meta(updated)
+    assert {true, [:title, :updated_at], %{title: "a", score: 1}} = meta(updated)
+    assert Ash.Resource.changed?(updated, except: [:updated_at])
+    assert Ash.Resource.changed?(updated, only: [:title])
+    refute Ash.Resource.changed?(updated, only: [:score])
   end
 
   def update_same_values(resource) do
@@ -103,7 +108,7 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
 
     by_id = Map.new(records, &{&1.id, &1})
 
-    assert {true, [:score], %{score: 1}} = meta(by_id[post.id])
+    assert {true, [:score, :updated_at], %{score: 1}} = meta(by_id[post.id])
     assert {false, [], %{score: 2}} = meta(by_id[other.id])
   end
 
@@ -124,7 +129,7 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
 
     by_id = Map.new(records, &{&1.id, &1})
 
-    assert {true, [:title], %{title: "a"}} = meta(by_id[existing.id])
+    assert {true, [:title, :updated_at], %{title: "a"}} = meta(by_id[existing.id])
     assert {true, _, nil} = meta(by_id[new_id])
   end
 
@@ -157,7 +162,7 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
 
     refute Ash.Resource.get_metadata(changed, :upsert_skipped)
     assert DateTime.after?(changed.updated_at, post.updated_at)
-    assert {true, [:score], %{score: 1}} = meta(changed)
+    assert {true, [:score, :updated_at], %{score: 1}} = meta(changed)
   end
 end
 
@@ -218,7 +223,7 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
       |> Ash.update!(return_previous?: true)
 
     assert updated.score == 11
-    assert {true, [:score], %{score: 1}} = meta(updated)
+    assert {true, [:score, :updated_at], %{score: 1}} = meta(updated)
   end
 
   test "an atomic update of a query reports per record" do
@@ -234,7 +239,7 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
 
     by_id = Map.new(records, &{&1.id, &1})
 
-    assert {true, [:score], %{score: 1}} = meta(by_id[post.id])
+    assert {true, [:score, :updated_at], %{score: 1}} = meta(by_id[post.id])
     assert {false, [], %{score: 2}} = meta(by_id[other.id])
   end
 
@@ -247,6 +252,21 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
       |> Ash.update!()
 
     assert {nil, nil, nil} = meta(updated)
+  end
+
+  describe "Ash.Resource.changed?/2" do
+    test "is nil without previous-values metadata" do
+      post = create!(Post, %{title: "a"})
+
+      assert Ash.Resource.changed?(post) == nil
+      assert Ash.Resource.changed?(post, except: [:updated_at]) == nil
+    end
+
+    test "rejects only and except together" do
+      assert_raise ArgumentError, ~r/`only` or `except`/, fn ->
+        Ash.Resource.changed?(%Post{}, only: [:title], except: [:updated_at])
+      end
+    end
   end
 
   defmodule SecretPost do
