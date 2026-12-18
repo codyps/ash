@@ -3850,7 +3850,10 @@ defmodule Ash.DataLayer.Ets do
     end
   end
 
-  defp dump_atomics(atomics, attributes) do
+  @doc false
+  # Casts and dumps the values of evaluated atomics (see `make_atomics/4`). Also used by
+  # `Ash.DataLayer.Mnesia`.
+  def dump_atomics(atomics, attributes) do
     attributes
     |> Enum.filter(&Map.has_key?(atomics, &1.name))
     |> Enum.reduce_while({:ok, %{}}, fn attribute, {:ok, acc} ->
@@ -3877,7 +3880,9 @@ defmodule Ash.DataLayer.Ets do
     end
   end
 
-  defp make_atomics(atomics, resource, domain, record) do
+  @doc false
+  # Evaluates atomics against the stored record. Also used by `Ash.DataLayer.Mnesia`.
+  def make_atomics(atomics, resource, domain, record) do
     Enum.reduce_while(atomics, {:ok, %{}}, fn {key, expr}, {:ok, acc} ->
       case Ash.Expr.eval(expr,
              resource: resource,

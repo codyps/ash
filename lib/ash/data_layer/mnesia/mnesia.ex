@@ -637,35 +637,12 @@ defmodule Ash.DataLayer.Mnesia do
 
     result =
       Mnesia.transaction(fn ->
-        with {:ok, record} <- Ash.Changeset.apply_attributes(%{changeset | action_type: :update}),
-             {:ok, record, previous} <-
-               do_update(
-                 Ash.DataLayer.Mnesia.Info.table(resource),
-                 {pkey, record},
-                 resource,
-                 changeset
-               ),
+        with {:ok, record, previous} <-
+               do_update(Ash.DataLayer.Mnesia.Info.table(resource), pkey, resource, changeset),
              {:ok, record} <- Ash.DataLayer.Ets.cast_record(record, resource),
              {:ok, previous} <- cast_previous(previous, resource, changeset) do
-          new_pkey = pkey_list(resource, record)
-
-          if new_pkey != pkey do
-            case destroy(resource, changeset) do
-              :ok ->
-                {:ok,
-                 %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}},
-                 previous}
-
-              {:error, error} ->
-                {:error, error}
-            end
-          else
-            {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}},
-             previous}
-          end
-        else
-          {:error, error} ->
-            {:error, error}
+          {:ok, %{record | __meta__: %Ecto.Schema.Metadata{state: :loaded, schema: resource}},
+           previous}
         end
       end)
 
@@ -706,25 +683,49 @@ defmodule Ash.DataLayer.Mnesia do
     |> Enum.map(&Map.get(data, &1))
   end
 
-  defp do_update(table, {pkey, record}, resource, changeset) do
+  # Writes the changeset's changes over the stored record, in the caller's transaction: only the
+  # attributes it changes, and its atomics evaluated against the stored record. So a stale
+  # `changeset.data` (or one loaded with `select`) doesn't write over other attributes, and
+  # atomics such as `score + 1` see the stored values. Returns the written and the replaced
+  # (stored) records, in their native form.
+  defp do_update(table, pkey, resource, changeset) do
     attributes = Ash.Resource.Info.attributes(resource)
+    # Update defaults, such as `updated_at`, are changes too.
+    changeset = Ash.Changeset.set_defaults(changeset, :update, true)
 
-    case Ash.DataLayer.Ets.dump_to_native(record, attributes) do
-      {:ok, casted} ->
-        case Mnesia.read({Ash.DataLayer.Mnesia.Info.table(resource), pkey}) do
-          [] ->
-            {:error, "Record not found matching: #{inspect(pkey)}"}
+    with {:ok, changes} <- Ash.DataLayer.Ets.dump_to_native(changeset.attributes, attributes),
+         [{_, _, previous}] = stored <- Mnesia.read({table, pkey}),
+         :ok <- check_changeset_filter(stored, resource, changeset),
+         {:ok, atomics} <- dump_update_atomics(changeset, resource, attributes, previous) do
+      record = previous |> Map.merge(changes) |> Map.merge(atomics)
 
-          [{_, _, previous}] = stored ->
-            with :ok <- check_changeset_filter(stored, resource, changeset) do
-              Mnesia.write({table, pkey, Map.merge(previous, casted)})
-              [{_, _, record}] = Mnesia.read({table, pkey})
-              {:ok, record, previous}
-            end
-        end
+      # Rows are keyed by the primary key's cast values (see `create/3`).
+      new_pkey =
+        resource
+        |> Ash.Resource.Info.primary_key()
+        |> Enum.zip_with(pkey, &Map.get(changeset.attributes, &1, &2))
 
-      {:error, error} ->
-        {:error, error}
+      if new_pkey != pkey do
+        Mnesia.delete({table, pkey})
+      end
+
+      Mnesia.write({table, new_pkey, record})
+      {:ok, record, previous}
+    else
+      [] -> {:error, "Record not found matching: #{inspect(pkey)}"}
+      {:error, error} -> {:error, error}
+    end
+  end
+
+  defp dump_update_atomics(%{atomics: atomics}, _resource, _attributes, _previous)
+       when atomics in [nil, []],
+       do: {:ok, %{}}
+
+  defp dump_update_atomics(changeset, resource, attributes, previous) do
+    with {:ok, stored} <- Ash.DataLayer.Ets.cast_record(previous, resource),
+         {:ok, atomics} <-
+           Ash.DataLayer.Ets.make_atomics(changeset.atomics, resource, changeset.domain, stored) do
+      Ash.DataLayer.Ets.dump_atomics(atomics, attributes)
     end
   end
 

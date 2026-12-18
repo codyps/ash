@@ -228,10 +228,9 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
     assert :title in Ash.Resource.get_metadata(updated, :changed_attributes)
     refute :score in Ash.Resource.get_metadata(updated, :changed_attributes)
 
-    # Mnesia writes back the whole record it is given, so not one loaded with `select`.
+    # The record returned with `select` can be updated: only the changes are written.
     same =
-      resource
-      |> Ash.get!(post.id)
+      updated
       |> Ash.Changeset.for_update(:update, %{score: 1})
       |> Ash.Changeset.select([:id])
       |> Ash.update!(return_previous?: true)
@@ -490,10 +489,7 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
 
     assert returned(upserted) == %{jump: 1, title_changed?: true, inserted?: false}
 
-    # Fresh records: Mnesia writes back the whole record it is given.
-    post = Ash.get!(resource, post.id)
-    other = Ash.get!(resource, other.id)
-
+    # `post` is stale (its title is now "b"): only the changes are written.
     %Ash.BulkResult{records: records, status: :success} =
       Ash.update_many!([{post, %{score: 14}}, {other, %{title: "y"}}], resource, :update,
         strategy: [:atomic_batches, :stream],
