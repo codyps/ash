@@ -746,7 +746,30 @@ defmodule Ash.DataLayer.Mnesia do
     do_upsert(resource, changeset, keys, identity)
   end
 
+  # The lookup of the conflicting record, the upsert condition, and the write all run in one
+  # transaction, holding a write lock on the table: an upsert matching on an identity (not the
+  # primary key) has no single record to lock. So concurrent upserts see each other's writes,
+  # and a skipped upsert's record is the one its condition was checked against.
   defp do_upsert(resource, changeset, keys, identity, from_bulk_create? \\ false) do
+    table = Ash.DataLayer.Mnesia.Info.table(resource)
+
+    Mnesia.transaction(fn ->
+      Mnesia.lock({:table, table}, :write)
+      do_upsert_locked(resource, changeset, keys, identity, from_bulk_create?)
+    end)
+    |> case do
+      {:atomic, result} ->
+        result
+
+      {:aborted, {reason, stacktrace}} when is_exception(reason) ->
+        {:error, Ash.Error.to_ash_error(reason, stacktrace)}
+
+      {:aborted, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp do_upsert_locked(resource, changeset, keys, identity, from_bulk_create?) do
     keys = keys || Ash.Resource.Info.primary_key(resource)
 
     if (is_nil(identity) || !identity.nils_distinct?) &&

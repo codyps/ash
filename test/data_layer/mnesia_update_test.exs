@@ -26,6 +26,20 @@ defmodule Ash.Test.DataLayer.MnesiaUpdateTest do
       update :bump do
         change atomic_update(:score, Ash.Expr.expr(score + 1))
       end
+
+      create :upsert_title do
+        accept [:id, :title, :score]
+        upsert? true
+        upsert_identity :unique_title
+        upsert_fields []
+        # Without the action's own transaction, the upsert is all that keeps this consistent.
+        transaction? false
+        change atomic_update(:score, Ash.Expr.expr(score + 1))
+      end
+    end
+
+    identities do
+      identity :unique_title, [:title], pre_check_with: Ash.Test.Domain
     end
 
     attributes do
@@ -129,6 +143,34 @@ defmodule Ash.Test.DataLayer.MnesiaUpdateTest do
       )
 
     assert %{title: "m", score: 10} = stored(stale)
+  end
+
+  test "concurrent upserts on an identity see each other's writes" do
+    results =
+      1..20
+      |> Task.async_stream(
+        fn _ ->
+          Post
+          |> Ash.Changeset.for_create(:upsert_title, %{
+            id: Ash.UUID.generate(),
+            title: "same",
+            score: 0
+          })
+          |> Ash.create(return_previous?: true)
+        end,
+        max_concurrency: 20
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    assert Enum.all?(results, &match?({:ok, _}, &1))
+
+    inserted =
+      Enum.count(results, fn {:ok, record} ->
+        is_nil(Ash.Resource.get_metadata(record, :previous_record))
+      end)
+
+    assert inserted == 1
+    assert [%{score: 19}] = Ash.read!(Post)
   end
 
   test "an update can change the primary key" do
