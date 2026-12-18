@@ -15,8 +15,16 @@ defmodule Ash.Actions.Helpers do
     private =
       if opts[:return_previous?] do
         case opts[:previous_fields] do
-          fields when fields in [nil, :all] -> %{return_previous?: true}
-          fields -> %{return_previous?: true, previous_fields: fields}
+          # By default, what the write returns: the `select` option of a bulk action here, or
+          # the changeset's `select` (see `Ash.DataLayer.PreviousValues.previous_fields/1`).
+          fields when fields in [nil, :selected] ->
+            case opts[:select] do
+              nil -> %{return_previous?: true}
+              select -> %{return_previous?: true, previous_fields: {:selected, List.wrap(select)}}
+            end
+
+          fields ->
+            %{return_previous?: true, previous_fields: fields}
         end
       else
         %{}

@@ -22,7 +22,7 @@ defmodule Ash.DataLayer.PreviousValues do
   changed, use `Ash.Resource.changed?/2`.
 
   The `previous_fields` option limits which attributes `:previous_record` holds (see
-  `previous_fields/1`). The others are `%Ash.NotLoaded{}` in it. It does not limit what is
+  `previous_fields/1`). By default, it holds those the write returns (its `select`). The others are `%Ash.NotLoaded{}` in it. It does not limit what is
   compared: a data layer that does not return an attribute's previous value can still tell
   whether it changed, and pass that to `put_metadata/3` as `:changes`.
 
@@ -41,17 +41,39 @@ defmodule Ash.DataLayer.PreviousValues do
 
   @doc """
   The attributes whose previous values the changeset asks for (its `previous_fields` option), in
-  the order the resource declares them. All attributes, unless the option limits them.
+  the order the resource declares them. By default (`:selected`), those the write returns: the
+  changeset's `select`, or all of them without one.
   """
   @spec previous_fields(Ash.Changeset.t()) :: [atom]
-  def previous_fields(%{resource: resource, context: context}) do
+  def previous_fields(%{resource: resource, context: context} = changeset) do
     attributes = Enum.map(Ash.Resource.Info.attributes(resource), & &1.name)
 
     case context[:private][:previous_fields] do
-      fields when fields in [nil, :all] -> attributes
-      {:all_except, except} -> Enum.reject(attributes, &(&1 in List.wrap(except)))
-      fields -> Enum.filter(attributes, &(&1 in List.wrap(fields)))
+      fields when fields in [nil, :selected] ->
+        case Map.get(changeset, :select) do
+          nil -> attributes
+          select -> selected(resource, attributes, select)
+        end
+
+      # A bulk action's `select` option (see `Ash.Actions.Helpers.put_return_previous_context/1`).
+      {:selected, select} ->
+        selected(resource, attributes, select)
+
+      :all ->
+        attributes
+
+      {:all_except, except} ->
+        Enum.reject(attributes, &(&1 in List.wrap(except)))
+
+      fields ->
+        Enum.filter(attributes, &(&1 in List.wrap(fields)))
     end
+  end
+
+  # What a write with this `select` returns: those attributes, and the primary key.
+  defp selected(resource, attributes, select) do
+    select = List.wrap(select) ++ Ash.Resource.Info.primary_key(resource)
+    Enum.filter(attributes, &(&1 in select))
   end
 
   @doc false
@@ -59,7 +81,7 @@ defmodule Ash.DataLayer.PreviousValues do
   def unknown_field(resource, previous_fields) do
     fields =
       case previous_fields do
-        fields when fields in [nil, :all] -> []
+        fields when fields in [nil, :selected, :all] -> []
         {:all_except, fields} -> List.wrap(fields)
         fields -> List.wrap(fields)
       end

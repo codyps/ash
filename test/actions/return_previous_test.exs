@@ -198,6 +198,135 @@ defmodule Ash.Test.Actions.ReturnPrevious.Cases do
     assert %Ash.NotLoaded{} = previous.inserted_at
   end
 
+  # `previous_fields: []` reports only whether, and what, the write changed.
+  def changed_only(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    updated =
+      post
+      |> Ash.Changeset.for_update(:update, %{score: 2})
+      |> Ash.update!(return_previous?: true, previous_fields: [])
+
+    assert Ash.Resource.get_metadata(updated, :changed?)
+    assert :score in Ash.Resource.get_metadata(updated, :changed_attributes)
+    previous = Ash.Resource.get_metadata(updated, :previous_record)
+    assert %Ash.NotLoaded{} = previous.score
+    assert %Ash.NotLoaded{} = previous.id
+  end
+
+  # `select` limits what is returned, not what is compared.
+  def changed_with_select(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    updated =
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "b"})
+      |> Ash.Changeset.select([:id])
+      |> Ash.update!(return_previous?: true, previous_fields: [])
+
+    assert Ash.Resource.get_metadata(updated, :changed?)
+    assert :title in Ash.Resource.get_metadata(updated, :changed_attributes)
+    refute :score in Ash.Resource.get_metadata(updated, :changed_attributes)
+
+    # Mnesia writes back the whole record it is given, so not one loaded with `select`.
+    same =
+      resource
+      |> Ash.get!(post.id)
+      |> Ash.Changeset.for_update(:update, %{score: 1})
+      |> Ash.Changeset.select([:id])
+      |> Ash.update!(return_previous?: true)
+
+    refute :score in Ash.Resource.get_metadata(same, :changed_attributes)
+    refute :title in Ash.Resource.get_metadata(same, :changed_attributes)
+
+    %Ash.BulkResult{records: [bulk], status: :success} =
+      Ash.bulk_update!([Ash.get!(resource, post.id)], :update, %{score: 5},
+        select: [:id],
+        return_records?: true,
+        return_previous?: true,
+        previous_fields: []
+      )
+
+    assert Ash.Resource.get_metadata(bulk, :changed_attributes) |> Enum.member?(:score)
+    refute :title in Ash.Resource.get_metadata(bulk, :changed_attributes)
+
+    upserted =
+      resource
+      |> Ash.Changeset.for_create(:create, %{id: post.id, title: "c", score: 5})
+      |> Ash.Changeset.select([:id])
+      |> Ash.create!(
+        upsert?: true,
+        upsert_fields: [:title, :score],
+        return_previous?: true,
+        previous_fields: []
+      )
+
+    changed = Ash.Resource.get_metadata(upserted, :changed_attributes)
+    assert :title in changed
+    refute :score in changed
+  end
+
+  # By default (`:selected`), the previous record holds what the write returns.
+  def previous_fields_selected(resource) do
+    post = create!(resource, %{title: "a", score: 1})
+
+    updated =
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "b"})
+      |> Ash.Changeset.select([:id, :score])
+      |> Ash.update!(return_previous?: true)
+
+    previous = Ash.Resource.get_metadata(updated, :previous_record)
+    assert previous.score == 1
+    assert previous.id == post.id
+    assert %Ash.NotLoaded{} = previous.title
+    assert :title in Ash.Resource.get_metadata(updated, :changed_attributes)
+
+    # The primary key is always returned, so it is in the previous record too.
+    updated =
+      resource
+      |> Ash.get!(post.id)
+      |> Ash.Changeset.for_update(:update, %{score: 2})
+      |> Ash.Changeset.select([:score])
+      |> Ash.update!(return_previous?: true)
+
+    previous = Ash.Resource.get_metadata(updated, :previous_record)
+    assert previous.id == post.id
+    assert previous.score == 1
+    assert %Ash.NotLoaded{} = previous.title
+
+    for previous_fields <- [:all, [:title]] do
+      updated =
+        resource
+        |> Ash.get!(post.id)
+        |> Ash.Changeset.for_update(:update, %{title: "c"})
+        |> Ash.Changeset.select([:id])
+        |> Ash.update!(return_previous?: true, previous_fields: previous_fields)
+
+      previous = Ash.Resource.get_metadata(updated, :previous_record)
+      assert previous.title == "b"
+      assert [:title | _] = Ash.Resource.get_metadata(updated, :changed_attributes)
+
+      resource
+      |> Ash.get!(post.id)
+      |> Ash.Changeset.for_update(:update, %{title: "b"})
+      |> Ash.update!()
+    end
+
+    %Ash.BulkResult{records: [bulk], status: :success} =
+      Ash.bulk_update!([Ash.get!(resource, post.id)], :update, %{title: "d"},
+        select: [:id],
+        return_records?: true,
+        return_previous?: true,
+        previous_fields: :selected
+      )
+
+    previous = Ash.Resource.get_metadata(bulk, :previous_record)
+    assert previous.id == post.id
+    assert %Ash.NotLoaded{} = previous.title
+    assert :title in Ash.Resource.get_metadata(bulk, :changed_attributes)
+  end
+
   def previous_fields_unchanged(resource) do
     post = create!(resource, %{title: "a", score: 1})
 
@@ -485,6 +614,9 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
   test "previous_fields with a list", do: previous_fields_list(Post)
   test "previous_fields with all_except", do: previous_fields_all_except(Post)
   test "previous_fields on writes that change nothing", do: previous_fields_unchanged(Post)
+  test "previous_fields: [] reports only what changed", do: changed_only(Post)
+  test "select doesn't limit what is compared", do: changed_with_select(Post)
+  test "previous_fields defaults to what the write returns", do: previous_fields_selected(Post)
   test "previous_fields on bulk writes", do: previous_fields_bulk(Post)
   test "previous_fields with an unknown attribute", do: previous_fields_unknown(Post)
   test "update_many", do: update_many(Post)
@@ -875,6 +1007,9 @@ defmodule Ash.Test.Actions.ReturnPreviousMnesiaTest do
   test "previous_fields with a list", do: previous_fields_list(Post)
   test "previous_fields with all_except", do: previous_fields_all_except(Post)
   test "previous_fields on writes that change nothing", do: previous_fields_unchanged(Post)
+  test "previous_fields: [] reports only what changed", do: changed_only(Post)
+  test "select doesn't limit what is compared", do: changed_with_select(Post)
+  test "previous_fields defaults to what the write returns", do: previous_fields_selected(Post)
   test "previous_fields on bulk writes", do: previous_fields_bulk(Post)
   test "previous_fields with an unknown attribute", do: previous_fields_unknown(Post)
   test "update_many", do: update_many(Post)

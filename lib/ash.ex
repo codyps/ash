@@ -401,13 +401,14 @@ defmodule Ash do
       type:
         {:or,
          [
+           {:literal, :selected},
            {:literal, :all},
            {:tuple, [{:literal, :all_except}, {:wrap_list, :atom}]},
            {:wrap_list, :atom}
          ]},
-      default: :all,
+      default: :selected,
       doc: """
-      With `return_previous?: true`, the attributes whose previous values `:previous_record` holds: `:all` (the default), a list of attributes, or `{:all_except, attributes}`. The others are `%Ash.NotLoaded{}` in it. This only limits what is returned: `:changed_attributes` and `:changed?` still cover every attribute the write returns. See `Ash.DataLayer.PreviousValues`.
+      With `return_previous?: true`, the attributes whose previous values `:previous_record` holds: `:selected` (the default: those the write returns, as limited by its `select`), `:all`, a list of attributes, or `{:all_except, attributes}`. The others are `%Ash.NotLoaded{}` in it. This only limits what is returned: `:changed_attributes` and `:changed?` still cover every attribute, as does the write's `select`. Pass `[]` to learn only whether, and what, the write changed. See `Ash.DataLayer.PreviousValues`.
       """
     ],
     returning: [
