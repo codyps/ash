@@ -1239,6 +1239,7 @@ defmodule Ash.Actions.Helpers do
         _, record ->
           record
       end)
+      |> Ash.DataLayer.PreviousValues.restrict_to_visible()
     end
   end
 

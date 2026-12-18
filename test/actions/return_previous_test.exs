@@ -168,6 +168,7 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
   import Ash.Test.Actions.ReturnPrevious.Cases
   alias Ash.Test.Domain, as: Domain
   require Ash.Expr
+  require Ash.Query
 
   defmodule Post do
     @moduledoc false
@@ -246,6 +247,176 @@ defmodule Ash.Test.Actions.ReturnPreviousTest do
       |> Ash.update!()
 
     assert {nil, nil, nil} = meta(updated)
+  end
+
+  defmodule SecretPost do
+    @moduledoc false
+    use Ash.Resource,
+      domain: Domain,
+      data_layer: Ash.DataLayer.Ets,
+      authorizers: [Ash.Policy.Authorizer]
+
+    ets do
+      private? true
+    end
+
+    policies do
+      policy always() do
+        authorize_if always()
+      end
+    end
+
+    field_policies do
+      field_policy :secret do
+        authorize_if actor_attribute_equals(:admin?, true)
+      end
+
+      field_policy :* do
+        authorize_if always()
+      end
+    end
+
+    actions do
+      default_accept :*
+      defaults [:read, :destroy, create: :*, update: :*]
+
+      update :update_atomically do
+        accept [:title, :secret]
+        require_atomic? true
+      end
+    end
+
+    attributes do
+      uuid_primary_key :id, writable?: true
+      attribute :title, :string, public?: true
+      attribute :secret, :string, public?: true
+    end
+  end
+
+  describe "field policies" do
+    @user %{admin?: false}
+    @admin %{admin?: true}
+
+    defp secret_post do
+      SecretPost
+      |> Ash.Changeset.for_create(:create, %{title: "a", secret: "s1"})
+      |> Ash.create!(authorize?: false)
+    end
+
+    # The previous record shows exactly what the returned record shows, and the changed
+    # attributes leave out the fields the actor can't read. `changed?` describes the write.
+    defp assert_secret_hidden(record) do
+      assert %Ash.ForbiddenField{field: :secret} = record.secret
+
+      assert {true, [:title], previous} = meta(record)
+      assert previous.title == "a"
+      assert %Ash.ForbiddenField{field: :secret} = previous.secret
+    end
+
+    defp assert_secret_visible(record) do
+      assert record.secret == "s2"
+      assert {true, changed, previous} = meta(record)
+      assert Enum.sort(changed) == [:secret, :title]
+      assert previous.secret == "s1"
+    end
+
+    test "an update hides forbidden fields of the previous record" do
+      post = secret_post()
+
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "b", secret: "s2"}, actor: @user)
+      |> Ash.update!(return_previous?: true)
+      |> assert_secret_hidden()
+    end
+
+    test "an atomic update hides forbidden fields of the previous record" do
+      post = secret_post()
+
+      post
+      |> Ash.Changeset.for_update(:update_atomically, %{title: "b", secret: "s2"}, actor: @user)
+      |> Ash.update!(return_previous?: true)
+      |> assert_secret_hidden()
+    end
+
+    test "an upsert hides forbidden fields of the previous record" do
+      post = secret_post()
+
+      SecretPost
+      |> Ash.Changeset.for_create(:create, %{id: post.id, title: "b", secret: "s2"}, actor: @user)
+      |> Ash.create!(upsert?: true, upsert_fields: [:title, :secret], return_previous?: true)
+      |> assert_secret_hidden()
+    end
+
+    test "bulk updates hide forbidden fields of previous records" do
+      post = secret_post()
+
+      %Ash.BulkResult{records: [record]} =
+        Ash.bulk_update!([post], :update, %{title: "b", secret: "s2"},
+          actor: @user,
+          return_records?: true,
+          return_previous?: true
+        )
+
+      assert_secret_hidden(record)
+
+      post = secret_post()
+
+      %Ash.BulkResult{records: [record]} =
+        SecretPost
+        |> Ash.Query.filter(id == ^post.id)
+        |> Ash.bulk_update!(:update_atomically, %{title: "b", secret: "s2"},
+          actor: @user,
+          strategy: :atomic,
+          return_records?: true,
+          return_previous?: true
+        )
+
+      assert_secret_hidden(record)
+    end
+
+    test "bulk upserts hide forbidden fields of previous records" do
+      post = secret_post()
+
+      %Ash.BulkResult{records: [record]} =
+        Ash.bulk_create!([%{id: post.id, title: "b", secret: "s2"}], SecretPost, :create,
+          actor: @user,
+          upsert?: true,
+          upsert_fields: [:title, :secret],
+          return_records?: true,
+          return_previous?: true
+        )
+
+      assert_secret_hidden(record)
+    end
+
+    test "an actor who can read the field sees its previous value" do
+      post = secret_post()
+
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "b", secret: "s2"}, actor: @admin)
+      |> Ash.update!(return_previous?: true)
+      |> assert_secret_visible()
+    end
+
+    test "without authorization, every field is shown" do
+      post = secret_post()
+
+      post
+      |> Ash.Changeset.for_update(:update, %{title: "b", secret: "s2"})
+      |> Ash.update!(return_previous?: true, authorize?: false)
+      |> assert_secret_visible()
+    end
+
+    test "a change to only a forbidden field still counts as a change, without naming it" do
+      post = secret_post()
+
+      record =
+        post
+        |> Ash.Changeset.for_update(:update, %{secret: "s2"}, actor: @user)
+        |> Ash.update!(return_previous?: true)
+
+      assert {true, [], %{secret: %Ash.ForbiddenField{}}} = meta(record)
+    end
   end
 
   describe "unsupported resources" do

@@ -540,6 +540,7 @@ defmodule Ash.Actions.Read do
               |> Helpers.restrict_field_access(query)
               |> add_read_metadata(new_query)
               |> attach_fields(opts[:initial_data], initial_query, query, missing_pkeys?)
+              |> restrict_previous_values()
               |> cleanup_field_auth(query)
               |> Ash.Actions.Read.Calculations.remove_dependencies(query, initial_query)
               |> add_page(
@@ -1771,6 +1772,7 @@ defmodule Ash.Actions.Read do
              ) do
         results
         |> attach_fields(initial_data, query, query, false, true)
+        |> restrict_previous_values()
         |> cleanup_field_auth(query)
         |> compute_expression_at_runtime_for_missing_records(query, data_layer_calculations)
         |> case do
@@ -3563,6 +3565,13 @@ defmodule Ash.Actions.Read do
       Enum.any?(initial_data, &Ash.Resource.selected?(&1, field))
     end)
   end
+
+  # A load copies fields onto the records it was given, already hidden by field policies. Those
+  # records can carry a write's previous values, which have to hide the same fields.
+  defp restrict_previous_values(records) when is_list(records),
+    do: Enum.map(records, &Ash.DataLayer.PreviousValues.restrict_to_visible/1)
+
+  defp restrict_previous_values(other), do: other
 
   defp attach_fields(
          data,

@@ -205,6 +205,8 @@ Ash.Resource.get_metadata(ticket, :previous_record).status
 
 The previous record is what the data layer replaced, which may differ from the record you passed in if it was changed concurrently. Attributes with an `update_default`, like `updated_at`, are not compared. This works for single updates and for `Ash.bulk_update/4` with any strategy (with `return_records?: true`), as long as the data layer supports it (see `Ash.DataLayer.PreviousValues`).
 
+Field policies apply to the previous record as they do to the returned one: an attribute the actor can't read is an `%Ash.ForbiddenField{}` in both, and is left out of `:changed_attributes`. `:changed?` still describes the whole write, so it is `true` even when only a hidden attribute changed.
+
 An update only applies update defaults such as `updated_at` when one of the values it writes differs from the stored one, so an update that writes the same values leaves `updated_at` alone, and reports `changed?: false`.
 
 ## Bulk updates

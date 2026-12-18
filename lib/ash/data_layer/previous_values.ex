@@ -19,6 +19,11 @@ defmodule Ash.DataLayer.PreviousValues do
   Values are compared with the attribute type's own equality (`Ash.Type.equal?/3`). Attributes
   with an `update_default` (like `updated_at`) are never compared: otherwise every update would
   count as a change.
+
+  Field policies apply to this metadata as they apply to the returned record: an attribute the
+  actor can't read is an `%Ash.ForbiddenField{}` in `:previous_record` too, and is left out of
+  `:changed_attributes`. `:changed?` still describes the whole write, so it is `true` when only a
+  forbidden attribute changed. See `restrict_to_visible/1`.
   """
 
   @doc "Whether the changeset asks for its write's previous values."
@@ -87,6 +92,41 @@ defmodule Ash.DataLayer.PreviousValues do
     |> Ash.Resource.put_metadata(:changed_attributes, [])
     |> Ash.Resource.put_metadata(:changed?, false)
   end
+
+  @doc """
+  Hides, in the previous-values metadata, the attributes that field policies hid on `record`.
+
+  Each attribute that is an `%Ash.ForbiddenField{}` on `record` becomes one in
+  `:previous_record` too, and is removed from `:changed_attributes`. `:changed?` is kept as it
+  is. Records without previous-values metadata are returned as they are.
+  """
+  @spec restrict_to_visible(Ash.Resource.record()) :: Ash.Resource.record()
+  def restrict_to_visible(%_{__metadata__: %{changed_attributes: changed} = metadata} = record)
+      when is_list(changed) do
+    forbidden =
+      for {field, %Ash.ForbiddenField{type: :attribute}} <- Map.from_struct(record), do: field
+
+    if forbidden == [] do
+      record
+    else
+      previous =
+        case metadata[:previous_record] do
+          %_{} = previous ->
+            Enum.reduce(forbidden, previous, fn field, previous ->
+              Map.put(previous, field, %Ash.ForbiddenField{field: field, type: :attribute})
+            end)
+
+          other ->
+            other
+        end
+
+      record
+      |> Ash.Resource.put_metadata(:previous_record, previous)
+      |> Ash.Resource.put_metadata(:changed_attributes, changed -- forbidden)
+    end
+  end
+
+  def restrict_to_visible(record), do: record
 
   @doc """
   Applies `put_metadata/3` or `put_unchanged/1` to an `{:ok, record}` result, when the changeset
